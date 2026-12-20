@@ -104,8 +104,15 @@ If counts differ, stop and tell Imran — it means the code changed.
 Defaults: N=4, no fixed queens. Left = board, right = live pseudo-code.
 
 **Board:** blue `Q` = queen, orange `F` = fixed queen, pink = attacked square.
-**Panel:** yellow = the line now executing; "Board effect" explains it in words;
-counters show `steps_tried / skipped / solutions`.
+**Panel:** yellow = the line now executing; indented lines sit inside the
+for/if above them (faint guides mark each block's scope; else/return dedents);
+"Board effect" explains it in words;
+counters show `rows entered / skipped squares / solutions`.
+**Variables (live watch):** below the board/panel, every tracked variable's
+current value frozen at the highlighted line — `board`, `row`, `column`,
+`attacker`, counters. Highlighted = changed by this step; `—` = not assigned
+yet in this frame (e.g. `column` on a solution step). Row/col shown 1-based
+as on the board; the code counts from 0.
 
 **Buttons (left → right):**
 
@@ -146,13 +153,23 @@ $1 wall unit, purple `P3` = $3 pole, orange `F` = pillar (pre-existing camera).
 Dashed circle = range halo (approximate — the green/red tint is the exact,
 wall-aware truth). `+N` badge = new streets that viewer would add;
 **green ring = winner**, grey = the rest; **yellow dashed = the blind cell** they fight over.
+**Panel:** yellow = the line now executing; indented lines sit inside the
+for/if above them (`mount`/`unmount` inside the `for site in viewers:` block,
+the $1 line indented under its neighbour check, `else` dedented).
+**Variables (live watch):** below the map/panel, every tracked variable's
+current value frozen at the highlighted line — `k/L/U`, `chosen_camera_sites`,
+`blind_streets_on_this_branch`, `first_blind_street`, `candidate_site`,
+`camera_slots_left`, `cost_spent_so_far_on_this_branch`, best costs.
+Highlighted = changed by this step; `—` = not assigned yet in this frame
+(e.g. `cost_spent…` on a prune-1 step, `candidate_site` on a scan step where
+the ranked best is shown instead). Sites shown 1-based as on the map.
 
 **Inputs (top):** `pillars` e.g. `3:3` (must be a street — buildings rejected),
 `range R` 1–4 (default 2), `show pruned branches`, **`show coverage race`**
 (the +N showdown — leave ON for the viva), `show coverage`, `delay ms`.
 Press **Load** after changes (trace rebuilds; coverage toggle repaints live).
 
-**Counters:** `steps_tried / trying k / blind now / best (k/cost) / cost on board`
+**Counters:** `k / blind / cost on map`, `tried / best (k/cost)`
 (+ `race best` on scan steps).
 
 **Buttons:** same 7 as theory. **Another solution** hops between full covers:
@@ -170,18 +187,18 @@ Skip to result ("k=4, $10 optimal"). Bonus: set R=1, Load ("8 cameras — range 
 
 Read this top to bottom — it follows the code's actual execution order.
 
-**Data.** `board[r] = c` (or `-1` = empty), plus three sets: used columns,
-used `r−c` diagonals, used `r+c` diagonals. `fixed = {row: col}` holds
+**Data.** `board[row] = column` (or `-1` = empty), plus three sets: occupied columns,
+occupied `row−column` diagonals, occupied `row+column` diagonals. `fixed = {row: column}` holds
 pre-placed queens. Three sets make the attack test one lookup:
-`c in cols or (r−c) in d1 or (r+c) in d2`.
+`column in occupied_columns or (row−column) in occupied_down_diagonal_keys or (row+column) in occupied_up_diagonal_keys`.
 
 **`solve_all()` — the counting engine.**
 1. Pre-check: if two fixed queens share a column/diagonal → return 0 solutions
    immediately (search never starts).
 2. Seed the three sets + board with the fixed queens.
 3. `backtrack(row)`:
-   - `nodes += 1` (this counter becomes the report's "Nodes visited").
-   - Base case `row == n` → `solutions.append(board.copy())`, return.
+   - `search_node_count += 1` (this counter becomes the report's "Nodes visited").
+   - Base case `row == board_size` → `solutions.append(board.copy())`, return.
    - Fixed row → only one legal column, recurse to `row + 1`.
    - Else loop every column: attacked → skip (prune); else **place**
      (write board, add to 3 sets) → recurse `row + 1` → **undo**
@@ -221,7 +238,7 @@ building, else $3. `parse_pillars("3:3")` → `{(2,2)}`, rejected inside a `#`.
 **Geometry — one disc per site, computed once.** `coverage_from(site, R)`:
 a street `t` is watched iff `hypot ≤ R` **and** the center-to-center segment
 `site→t` crosses no building square (Liang–Barsky segment-vs-rectangle clip in
-`_seg_hits_rect`; touching counts as blocked). `coverage_from_cache()` runs
+`segment_touches_rectangle()`; touching counts as blocked). `coverage_from_cache()` runs
 this for all 29 sites once per R — after that, covering is just set unions via
 `cover_of()`. The wall-mount blind side needs no special case: the building a
 $1 unit bolts to automatically blocks everything behind it.
@@ -229,21 +246,21 @@ $1 unit bolts to automatically blocks everything behind it.
 **Bounds — where k starts and ends.** `greedy_cover()`: starting from pillar
 coverage, repeatedly take the site adding the most new streets ($1 first on
 ties) → feasible upper bound U (= 5 at R=2). `street_lower_bound()`:
-`ceil(blind / biggest_single_disc)` → lower bound L (= 3). The optimum is
+`ceil(blind / largest single-camera coverage)` → lower bound L (= 3). The optimum is
 bracketed: it can only be L..U.
 
 **`find_min_cover()` — iterative deepening, count first, cost second.**
-For `k_total` in L..U (`need = k_total − pillars`):
-1. `go(chosen, covered)`: count the branch; if nothing blind → total the $
+For `k` in L..U (`need = k − pillars`):
+1. `search_layouts(chosen, covered)`: count the branch; if nothing blind → total the $
    and keep it only if strictly cheaper than `best` (this is the
    "compare with the best layout at the time" rule).
-2. Prune 1 (coverage): `blind > slots × max_new` → even perfect cameras can't
-   finish. Prune 2 (cost): `cost_so_far + slots × $1 > best` → even the
+2. Prune 1 (coverage): `blind > slots × max-new-per-camera` → even perfect cameras can't
+   finish. Prune 2 (cost): `cost-so-far + slots × $1 > best` → even the
    cheapest finish can't beat the best *at this k*. (Strict `>`: ties and
    pricier finishes still get explored and recorded — that's why R=2 shows
    three layouts instead of one.)
-3. `target = sorted(blind)[0]` (uncover-first: shrink 29 candidates to the
-   viewers of one cell). `viewers` sorted by most-new-coverage, then cheapest,
+3. Take the first blind square, `sorted(blind)[0]` (uncover-first: shrink 29 candidates to the
+   viewers of one cell). Candidate viewers sorted by most-new-coverage, then cheapest,
    then position. Mount each → recurse → unmount (same place/recurse/undo
    rhythm as queens).
 4. First feasible k returns immediately with its cheapest mix (k=4, $10);
@@ -256,13 +273,14 @@ draws this as `+N` badges (green ring = winner, grey = rest, yellow dashed =
 the blind cell). Then per branch: mount (`ok`), prune (`bad`), solution
 (`sol`: `$10 new best` / `$12 pricier` / `$10 tied` — every finish is compared
 to the best at that moment), unmount (`undo`), failed-k summaries
-(`k=3 impossible (7 branches)`), and a final optimal step. R=2 → 617 steps.
+(`k=3 impossible (7 branches)`), and a final optimal step. R=2 → 647 steps.
 
 **`CCTVStreetGUI` — the replay.** `reload()` parses pillars + R, rebuilds the
 coverage cache, builds the trace once. `_draw_board()` tints green/red from
 `cover_of()`, stamps W1/P3/FIX ovals with `$` corner tags, halos the R-disc,
-rings the race. `_render()` = board + yellow `COVER_LINES` + counters
-(`steps_tried / trying k / blind / best / board cost` + `race best`) + status.
+rings the race. `_render()` = board + function boxes (glow, yellow line,
+call arrows) + explanation-strip counters
+(`k / blind / board cost`, `tried / best`, `race best` on scans) + status.
 Same 7 buttons; **Another solution** hops `sols` 1 → 2 → 3 → wraps.
 
 ---
@@ -314,8 +332,10 @@ per-site weights, parallel k-split.
 ## 10. Viva dry-run checklist (each member, alone, 5 min)
 
 - [ ] `visual_gui.py`: place → skip (red link) → solution → Another solution → wrap.
-- [ ] Say what the yellow line is and what `steps_tried / skipped` mean.
-- [ ] `cctv_gui.py`: scan step (+11 winner) → `k=3 impossible` → final $10 layout.
+- [ ] Say what the yellow line is and what `rows entered / skipped squares` mean;
+      point at the Variables watch (highlighted = changed this step, `—` = not yet assigned).
+- [ ] `cctv_gui.py`: scan step (+11 winner) → `k=3 impossible` → final $10 layout;
+      name the current `candidate_site` / `first_blind_street` from the Variables watch.
 - [ ] Explain wall $1 vs pole $3 + blind side ("the wall it bolts to blinds it").
 - [ ] Quote: k=4, $10, R sweep 8→2 cameras, queens-6 vs streets-4.
 - [ ] Answer: "why sort best-first?" (finds cheap cover early → bound bites; order

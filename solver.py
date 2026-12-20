@@ -43,32 +43,32 @@ KNOWN_COUNTS = {
 class NQueensSolver:
     """Solve one N-Queens problem. `fixed` = queens that must stay put."""
 
-    def __init__(self, n, fixed=None):
+    def __init__(self, board_size, fixed=None):
         # Board size must make sense.
-        if n < 1:
+        if board_size < 1:
             raise ValueError("N must be >= 1")
 
-        self.n = n
+        self.board_size = board_size
 
         # `fixed` stores pre-placed queens as {row: column}.
-        # Example: fixed={0: 1} means one queen already sits at row 0, col 1.
-        # The caller may pass a dict {row: col} or a list of (row, col) pairs.
-        self.fixed = {}
+        # Example: fixed={0: 1} means one queen already sits at row 0, column 1.
+        # The caller may pass a dict {row: column} or a list of (row, column) pairs.
+        self.fixed_queens_by_row = {}
         if fixed:
             if isinstance(fixed, dict):
-                pairs = fixed.items()
+                fixed_queen_pairs = fixed.items()
             else:
-                pairs = fixed
-            for row, column in pairs:
+                fixed_queen_pairs = fixed
+            for row_index, column_index in fixed_queen_pairs:
                 # Queen must be inside the board.
-                if not (0 <= row < n and 0 <= column < n):
-                    raise ValueError(f"fixed queen ({row},{column}) out of board")
+                if not (0 <= row_index < board_size and 0 <= column_index < board_size):
+                    raise ValueError(f"fixed queen ({row_index},{column_index}) out of board")
                 # Two fixed queens in the same row make no sense.
-                if row in self.fixed and self.fixed[row] != column:
-                    raise ValueError(f"two fixed queens in row {row}")
-                self.fixed[row] = column
+                if row_index in self.fixed_queens_by_row and self.fixed_queens_by_row[row_index] != column_index:
+                    raise ValueError(f"two fixed queens in row {row_index}")
+                self.fixed_queens_by_row[row_index] = column_index
 
-        self.nodes = 0        # counts how many times backtrack() is called
+        self.search_node_count = 0        # counts how many times backtrack() is called
         self.solutions = []   # every finished board found so far
 
     def _fixed_conflict(self):
@@ -81,7 +81,7 @@ class NQueensSolver:
         used_down_diagonals = set()   # row - column stays equal on a \ diagonal
         used_up_diagonals = set()     # row + column stays equal on a / diagonal
 
-        for row, column in self.fixed.items():
+        for row, column in self.fixed_queens_by_row.items():
             if (column in used_columns
                     or (row - column) in used_down_diagonals
                     or (row + column) in used_up_diagonals):
@@ -91,13 +91,13 @@ class NQueensSolver:
             used_up_diagonals.add(row + column)
         return False
 
-    def solve_all(self, limit=None):
-        """Find all placements. Returns (solutions, nodes, seconds).
+    def solve_all(self, solution_limit=None):
+        """Find all placements. Returns (solutions, nodes, seconds_spent).
 
-        `limit` (optional) stops early once that many solutions are found.
-        Demo code uses limit=1 when it only needs one example board.
+        `solution_limit` (optional) stops early once that many solutions are found.
+        Demo code uses solution_limit=1 when it only needs one example board.
         """
-        self.nodes = 0
+        self.search_node_count = 0
         self.solutions = []
 
         # Fixed queens attacking each other -> zero solutions, done.
@@ -106,17 +106,17 @@ class NQueensSolver:
 
         # The three sets always say which columns/diagonals are blocked.
         # board[row] = column of the queen in that row, or -1 if row is empty.
-        used_columns = set()
-        used_down_diagonals = set()
-        used_up_diagonals = set()
-        board = [-1] * self.n
+        occupied_columns = set()
+        occupied_down_diagonal_keys = set()
+        occupied_up_diagonal_keys = set()
+        board = [-1] * self.board_size
 
         # Put the fixed queens down first, so their rows/columns/diagonals
         # are already blocked when the search starts.
-        for row, column in self.fixed.items():
-            used_columns.add(column)
-            used_down_diagonals.add(row - column)
-            used_up_diagonals.add(row + column)
+        for row, column in self.fixed_queens_by_row.items():
+            occupied_columns.add(column)
+            occupied_down_diagonal_keys.add(row - column)
+            occupied_up_diagonal_keys.add(row + column)
             board[row] = column
 
         start_time = time.perf_counter()
@@ -124,57 +124,57 @@ class NQueensSolver:
         def backtrack(row):
             """Try to fill rows from `row` downwards.
 
-            Returns True only as a "stop now" signal (limit reached).
+            Returns True only as a "stop now" signal (solution_limit reached).
             Returns False normally, so the caller keeps searching.
             """
-            self.nodes += 1
+            self.search_node_count += 1
 
-            # Early stop requested by the caller (see `limit` above).
-            if limit is not None and len(self.solutions) >= limit:
+            # Early stop requested by the caller (see `solution_limit` above).
+            if solution_limit is not None and len(self.solutions) >= solution_limit:
                 return True
 
             # All rows filled -> this board is one complete solution.
-            if row == self.n:
+            if row == self.board_size:
                 self.solutions.append(board.copy())
                 return False
 
             # This row already has a fixed queen: nothing to choose,
             # just move on to the next row. (The sets already block it.)
-            if row in self.fixed:
+            if row in self.fixed_queens_by_row:
                 return backtrack(row + 1)
 
             # Try every column in this row, left to right.
-            for column in range(self.n):
+            for column in range(self.board_size):
                 # Skip attacked squares: same column or same diagonal.
-                if (column in used_columns
-                        or (row - column) in used_down_diagonals
-                        or (row + column) in used_up_diagonals):
+                if (column in occupied_columns
+                        or (row - column) in occupied_down_diagonal_keys
+                        or (row + column) in occupied_up_diagonal_keys):
                     continue
 
                 # 1) Place a queen here.
                 board[row] = column
-                used_columns.add(column)
-                used_down_diagonals.add(row - column)
-                used_up_diagonals.add(row + column)
+                occupied_columns.add(column)
+                occupied_down_diagonal_keys.add(row - column)
+                occupied_up_diagonal_keys.add(row + column)
 
                 # 2) Solve the next row (the function calls itself).
-                stop = backtrack(row + 1)
+                limit_reached = backtrack(row + 1)
 
                 # 3) Undo: take the queen away, unblock its lines.
                 #    Now the next column starts from a clean state.
                 board[row] = -1
-                used_columns.remove(column)
-                used_down_diagonals.remove(row - column)
-                used_up_diagonals.remove(row + column)
+                occupied_columns.remove(column)
+                occupied_down_diagonal_keys.remove(row - column)
+                occupied_up_diagonal_keys.remove(row + column)
 
                 # 4) Deeper search said "stop" -> pass that signal up.
-                if stop:
+                if limit_reached:
                     return True
             return False
 
         backtrack(0)
-        seconds = time.perf_counter() - start_time
-        return self.solutions, self.nodes, seconds
+        seconds_spent = time.perf_counter() - start_time
+        return self.solutions, self.search_node_count, seconds_spent
 
     def trace(self):
         """Yield step-by-step events for the visualizer (visual_gui.py).
@@ -189,71 +189,71 @@ class NQueensSolver:
         `yield` pauses the function and sends one event to the caller.
         `yield from` passes through every event of a deeper call.
         """
-        n = self.n
+        board_size = self.board_size
 
         # Fixed queens clash -> one "dead" event and nothing else.
         if self._fixed_conflict():
             yield ("dead", None, None)
             return
 
-        used_columns = set()
-        used_down_diagonals = set()
-        used_up_diagonals = set()
-        board = [-1] * n
+        occupied_columns = set()
+        occupied_down_diagonal_keys = set()
+        occupied_up_diagonal_keys = set()
+        board = [-1] * board_size
 
-        for row, column in self.fixed.items():
-            used_columns.add(column)
-            used_down_diagonals.add(row - column)
-            used_up_diagonals.add(row + column)
+        for row, column in self.fixed_queens_by_row.items():
+            occupied_columns.add(column)
+            occupied_down_diagonal_keys.add(row - column)
+            occupied_up_diagonal_keys.add(row + column)
             board[row] = column
 
         def backtrack(row):
             # Past the last row: report the finished board.
-            if row == n:
+            if row == board_size:
                 yield ("solution", row, board.copy())
                 return
 
             # Fixed row: the queen is already there. Just go deeper.
-            if row in self.fixed:
-                yield ("place", row, self.fixed[row])
+            if row in self.fixed_queens_by_row:
+                yield ("place", row, self.fixed_queens_by_row[row])
                 yield from backtrack(row + 1)
                 return
 
-            for column in range(n):
+            for column in range(board_size):
                 # Attacked square: skip it without an event.
-                if (column in used_columns
-                        or (row - column) in used_down_diagonals
-                        or (row + column) in used_up_diagonals):
+                if (column in occupied_columns
+                        or (row - column) in occupied_down_diagonal_keys
+                        or (row + column) in occupied_up_diagonal_keys):
                     continue
 
                 # Place, search deeper, then undo - same rhythm as solve_all().
                 board[row] = column
-                used_columns.add(column)
-                used_down_diagonals.add(row - column)
-                used_up_diagonals.add(row + column)
+                occupied_columns.add(column)
+                occupied_down_diagonal_keys.add(row - column)
+                occupied_up_diagonal_keys.add(row + column)
                 yield ("place", row, column)
                 yield from backtrack(row + 1)
                 board[row] = -1
-                used_columns.remove(column)
-                used_down_diagonals.remove(row - column)
-                used_up_diagonals.remove(row + column)
+                occupied_columns.remove(column)
+                occupied_down_diagonal_keys.remove(row - column)
+                occupied_up_diagonal_keys.remove(row + column)
                 yield ("remove", row, column)
 
         yield from backtrack(0)
 
 
-def format_board(board, n=None):
-    """Turn a board into text, e.g. 'Q . . .' lines. board[row] = column or -1."""
-    if n is None:
-        n = len(board)
+def format_board(board, board_size=None):
+    """Turn a board into text, e.g. 'Q . . .' board_text_lines. board[row_index] = column_index or -1."""
+    if board_size is None:
+        board_size = len(board)
 
-    lines = []
-    for row in range(n):
-        cells = []
-        for column in range(n):
-            if board[row] == column:
-                cells.append("Q")
+    board_text_lines = []
+    for row_index in range(board_size):
+        symbols_for_one_row = []
+        for column_index in range(board_size):
+            if board[row_index] == column_index:
+                symbols_for_one_row.append("Q")
             else:
-                cells.append(".")
-        lines.append(" ".join(cells))
-    return "\n".join(lines)
+                symbols_for_one_row.append(".")
+        board_text_lines.append(" ".join(symbols_for_one_row))
+    return "\board_size".join(board_text_lines)
