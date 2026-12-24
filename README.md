@@ -101,14 +101,19 @@ If counts differ, stop and tell Imran — it means the code changed.
 
 ## 5. Theory GUI walkthrough (`visual_gui.py`)
 
-Defaults: N=4, no fixed queens. Left = board, right = live code (function boxes show the real lines that ran).
+Defaults: N=4, no fixed queens. Left = board, right = live code as sticky stacking cards.
 
 **Board:** blue `Q` = queen, orange `F` = fixed queen, pink = attacked square.
-**Panel:** yellow = the line now executing; indented lines sit inside the
-for/if above them (faint guides mark each block's scope; else/return dedents);
-"Board effect" explains it in words;
-counters show `rows entered / skipped squares / solutions`.
-**Variables (live watch):** below the board/panel, every tracked variable's
+**Panel:** the responsible function fills one large card with its whole
+curated real code; yellow = the line now executing; indented lines sit
+inside the for/if above them (faint guides mark each block's scope).
+Caller frames peek out as strips above the card (deep recursion shows a
+counted `⋯ +N earlier frames` strip), a just-returned related function
+peeks out as a `↩ returned` snippet, and functions outside the call path
+are chips in the header row. Click a strip/chip (or press `F`/`Shift+F`)
+to front a function for inspection; `Esc` returns to the live step.
+The explanation below variables starts `function() › line: code — why`.
+**Variables (live watch):** directly below the active card, every tracked variable's
 current value frozen at the highlighted line — `board`, `row`, `column`,
 `attacker`, counters. Highlighted = changed by this step; `—` = not assigned
 yet in this frame (e.g. `column` on a solution step). Row/col shown 1-based
@@ -124,6 +129,7 @@ as on the board; the code counts from 0.
 | Restart | Back to step 0 |
 | Skip to result | Jump to the final step |
 | **Another solution** | Jump to the **next solution board** (wraps to #1; tells you if 0 or 1 exist) |
+| `F` / `Shift+F`, `Esc` | Front next/previous function card for inspection / return to live step (clicking a strip/chip also works) |
 
 **Inputs (top):** `N` (1–8; GUI cap — use `experiment.py` for 9–10), `fixed`
 e.g. `1:2, 3:4` meaning row 1 col 2 (1-indexed), `show skipped squares`,
@@ -153,15 +159,19 @@ $1 wall unit, purple `P3` = $3 pole, orange `F` = pillar (pre-existing camera).
 Dashed circle = range halo (approximate — the green/red tint is the exact,
 wall-aware truth). `+N` badge = new streets that viewer would add;
 **green ring = winner**, grey = the rest; **yellow dashed = the blind cell** they fight over.
-**Panel:** yellow = the line now executing; indented lines sit inside the
-for/if above them (`mount`/`unmount` inside the `for site in viewers:` block,
-the $1 line indented under its neighbour check, `else` dedented).
-**Variables (live watch):** below the map/panel, every tracked variable's
-current value frozen at the highlighted line — `k/L/U`, `chosen_camera_sites`,
-`blind_streets_on_this_branch`, `first_blind_street`, `candidate_site`,
-`camera_slots_left`, `cost_spent_so_far_on_this_branch`, best costs.
+**Panel:** sticky stacking cards, as in the theory GUI — the responsible
+function fills one large card (yellow = executing line, faint guides mark
+for/if scope), caller frames peek out above it, a just-returned
+`mount_cost` peeks out as a `↩ returned` snippet on mount steps, and
+absent functions are header chips. Click a strip/chip or press
+`F`/`Shift+F` to front a function; `Esc` returns to the live step.
+**Variables (live watch):** directly below the active card, every tracked
+variable's current value frozen at the highlighted line — `k / L / U`,
+`chosen`, `on map`, `blind`, `first blind`, `candidate`, `slots`,
+`cost spent`, `max new`, best costs, branches (short labels for the
+step's `chosen_camera_sites`, `first_blind_street`, etc.).
 Highlighted = changed by this step; `—` = not assigned yet in this frame
-(e.g. `cost_spent…` on a prune-1 step, `candidate_site` on a scan step where
+(e.g. `cost spent` on a prune step, `candidate` on a scan step where
 the ranked best is shown instead). Sites shown 1-based as on the map.
 
 **Inputs (top):** `pillars` e.g. `3:3` (must be a street — buildings rejected),
@@ -169,8 +179,9 @@ the ranked best is shown instead). Sites shown 1-based as on the map.
 (the +N showdown — leave ON for the viva), `show coverage`, `delay ms`.
 Press **Load** after changes (trace rebuilds; coverage toggle repaints live).
 
-**Counters:** `k / blind / cost on map`, `tried / best (k/cost)`
-(+ `race best` on scan steps).
+**Counters** live in the variables block (`k / L / U`, blind count,
+best costs, branches/layouts); scan steps also name the race winner
+in the status line.
 
 **Buttons:** same 7 as theory. **Another solution** hops between full covers:
 at R=2 there are 3 (`$10 new best` → `$12 pricier` → `$10 tied` → wraps) while the
@@ -277,11 +288,12 @@ to the best at that moment), unmount (`undo`), failed-k summaries
 
 **`CCTVStreetGUI` — the replay.** `reload()` parses pillars + R, rebuilds the
 coverage cache, builds the trace once. `_draw_board()` tints green/red from
-`cover_of()`, stamps W1/P3/FIX ovals with `$` corner tags, halos the R-disc,
-rings the race. `_render()` = board + function boxes (glow, yellow line,
-call arrows) + explanation-strip counters
-(`k / blind / board cost`, `tried / best`, `race best` on scans) + status.
-Same 7 buttons; **Another solution** hops `sols` 1 → 2 → 3 → wraps.
+`cover_of()`, stamps W1/P3/FIX ovals, halos the R-disc, and rings the race.
+`_render()` = board + stacking-card panel (large active card with yellow
+line and call pill, ancestor peek strips, returned-function snippets,
+absent-function chips) + variables block below the card + explanation +
+status. Same 7 buttons plus `F`/`Shift+F`/`Esc` manual inspection;
+**Another solution** hops `sols` 1 → 2 → 3 → wraps.
 
 ---
 

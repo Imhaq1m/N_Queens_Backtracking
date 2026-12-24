@@ -6,22 +6,27 @@ What you see
 ------------
 Left side:  the chessboard (canvas). Blue Q = a queen the search placed,
             orange F = a fixed queen, pink square = attacked.
-Right side: one box per function that produced the steps, each showing
-            real code from that function. Lines inside a for/if block are indented
-            (2 spaces per level; else/return dedents), so block scope is visible.
-            The box responsible for the current step
-            glows (same colour as the board square outline), the exact
-            code line is highlighted yellow, and arrows show
-            which function called which, with argument labels.
-Variables:  a live watch panel freezes each variable's current value at
-            the highlighted line (— = not assigned yet in this frame);
-            values changed by the current step are highlighted.
-Below:      a "function > line - why" sentence explains what that line
-            just did to the board.
+Right side: sticky stacking cards. The responsible function fills one
+            large card showing its whole (curated) real code, with the exact
+            executing line highlighted yellow and a pill naming the active
+            call. Ancestor call frames peek out above the card as strips
+            (deep recursion compresses into a counted strip), a just-returned
+            related function peeks out as a "↩ returned" snippet strip, and
+            functions absent from the call path sit in a chip header row.
+            Click a strip/chip (or press F / Shift+F) to front a function
+            for inspection; Esc returns to the live step.
+Variables:  a live watch block directly below the active card freezes each
+            variable's current value at the highlighted line (— = not
+            assigned yet in this frame); values changed by the current
+            step are highlighted.
+Below it:   a "function > line: code — why" sentence explains what that
+            line just did to the board.
 
 Buttons: Continue (play), Pause, Next (one step), Undo (one step back),
 Restart, Skip to result, Another solution (jump to the next finished
 board). Keyboard: Right arrow = Next, Left arrow = Undo, Space = play/pause.
+F / Shift+F = front the next/previous function card for inspection
+(also click a peek strip or chip); Esc = back to the live step.
 
 How the code is organised
 -------------------------
@@ -33,13 +38,15 @@ This file     only plays back steps. build_steps() runs the search ONCE,
               an earlier step is just drawing step current_step_index - 1.
 """
 
+import textwrap
 import tkinter as tk
 from tkinter import ttk, messagebox
 
 from solver import NQueensSolver
 
 
-# The six functions that actually produce the steps, as boxes on the
+# The six functions that actually produce the steps, shown as stacking
+# cards/chips on the
 # right. These are NOT all of solver.py: solve_all/trace/format_board
 # never run in this GUI (build_steps/search_from_row below do the searching here).
 # Lines are real code copied from the functions named in each title
@@ -171,8 +178,8 @@ FUNCTION_DISPLAY_NAMES = {
 # Exception: _fixed_conflict owns the "fixed queens clash" step.
 SETUP_ONLY_FUNCTIONS = {"parse_fixed", "__init__", "_fixed_conflict"}
 
-# Where each box sits in the 3-col x 2-row grid (row, col). "search_from_row" is the
-# hub (centre-bottom), so every arrow travels a short corridor.
+# Stable function order for the absent-function chip rail and for
+# keyboard manual-inspection cycling (values are the old grid positions).
 FUNCTION_BOX_GRID_POSITIONS = {
     "parse_fixed": (0, 0),
     "build_steps": (0, 1),
@@ -181,18 +188,6 @@ FUNCTION_BOX_GRID_POSITIONS = {
     "search_from_row": (1, 1),
     "find_attacker": (1, 2),
 }
-
-# Static call/data edges between boxes: (sender, receiver, arg label,
-# dashed?). Dashed = Load-only handoff, never active during playback.
-# No return arrows: the glow receding to the caller shows the return.
-FUNCTION_CALL_ARROWS = [
-    ("parse_fixed", "build_steps", "fixed", True),
-    ("build_steps", "__init__", "board_size, fixed", True),
-    ("build_steps", "_fixed_conflict", "()", False),
-    ("build_steps", "search_from_row", "row=0", False),
-    ("search_from_row", "search_from_row", "row+1", False),
-    ("search_from_row", "find_attacker", "board, row, col", False),
-]
 
 # Colours.
 HIGHLIGHTED_LINE_COLOUR, HIGHLIGHTED_LINE_TEXT_COLOUR = "#ffe066", "#000000"          # yellow highlight for running line
@@ -216,17 +211,27 @@ ACTIVE_CALL_ARROW_DEFAULT_COLOUR = "#228be6"    # active arrow when the step has
 # _format_variable_watch(); a row whose text differs from the previous
 # step's is highlighted, so the audience sees exactly what this step changed.
 VARIABLE_WATCH_ROWS = [
-    ("board_size_fixed", "board_size / fixed_queens_by_row"),
-    ("board", "board[row] = column"),
+    ("board_size_fixed", "N / fixed"),
+    ("board", "board[row]"),
     ("row", "row"),
     ("column", "column"),
     ("attacker", "attacker"),
     ("attacking_pair", "attacking_pair"),
-    ("row_searches_entered", "row_searches_entered"),
-    ("skipped_squares_count", "skipped_squares_count"),
-    ("solutions_found_so_far", "solutions_found_so_far"),
+    ("row_searches_entered", "rows entered"),
+    ("skipped_squares_count", "skipped"),
+    ("solutions_found_so_far", "solutions"),
 ]
 VARIABLE_WATCH_CHANGED_COLOUR = "#fff3bf"   # pale yellow: value changed by this step
+
+# Sticky stacking-card panel geometry. The active card rectangle is fixed;
+# at most four peek strips (including a returned-related strip) fit above it.
+STACK_PEEK_MAX_STRIPS = 4
+STACK_PEEK_STRIP_HEIGHT = 24
+STACK_SNIPPET_LINE_HEIGHT = 15
+ACTIVE_CODE_FONT_MIN = 12
+ACTIVE_CODE_FONT_MAX = 16
+PEEK_ANIMATION_FRAME_MS = 30
+PEEK_ANIMATION_STEPS = 8
 
 
 def parse_fixed(text, board_size):
@@ -540,6 +545,13 @@ class NQueensGUI:
         self.step_tape_was_truncated = False
         self.board_size = 4
         self.fixed_queens_by_row = {}
+        # Manual inspection fronting (does not change the current tape step).
+        self.inspected_function_name = None
+        self.inspected_frame_ordinal = None
+        self.inspected_kind = None
+        self._previous_peek_segment_keys = None
+        self._peek_animation_after_id = None
+        self._animating_peek_keys = frozenset()
 
         # ---- Top controls, row 1: board size N and fixed queens ----
         first_controls_frame = ttk.Frame(main_window, padding=(8, 8, 8, 0))
@@ -553,9 +565,8 @@ class NQueensGUI:
         ttk.Entry(first_controls_frame, width=12, textvariable=self.fixed_queens_text_var).pack(side="left")
         ttk.Button(first_controls_frame, text="Load", command=self.reload).pack(side="left", padx=10)
 
-        # ---- Top controls, row 2: what to show + playback speed ----
-        second_controls_frame = ttk.Frame(main_window, padding=(8, 4, 8, 0))
-        second_controls_frame.pack(fill="x")
+        # ---- Top controls (same row): what to show + playback speed ----
+        second_controls_frame = first_controls_frame
         self.show_skipped_squares_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(second_controls_frame, text="show skipped squares",
                         variable=self.show_skipped_squares_var).pack(side="left", padx=(0, 6))
@@ -570,7 +581,7 @@ class NQueensGUI:
         # ---- Middle: board on the left, function panel on the right ----
         middle_area_frame = ttk.Frame(main_window, padding=8)
         middle_area_frame.pack(fill="both", expand=True)
-        middle_area_frame.columnconfigure(0, weight=2)
+        middle_area_frame.columnconfigure(0, weight=1)
         middle_area_frame.columnconfigure(1, weight=3)
         middle_area_frame.rowconfigure(0, weight=1)
 
@@ -582,67 +593,76 @@ class NQueensGUI:
         self.board_canvas.bind("<Configure>", lambda event: self._render())
         self._build_legend(board_area_frame)
 
-        # The function panel is ONE canvas: boxes, code, highlight
-        # bands and arrows between boxes cannot be drawn with Labels.
-        function_panel_frame = ttk.LabelFrame(middle_area_frame, text="Functions (live)", padding=8)
-        function_panel_frame.grid(row=0, column=1, sticky="nsew")
+        # Right column (75%): sticky stacking-card canvas on top, then the
+        # variables block and explanation below it (code > variables >
+        # explanation). The canvas draws chips, peek strips, and the one
+        # large active function card.
+        right_column_frame = ttk.Frame(middle_area_frame)
+        right_column_frame.grid(row=0, column=1, sticky="nsew")
+        function_panel_frame = ttk.Frame(right_column_frame, padding=0)
+        function_panel_frame.pack(fill="both", expand=True)
         self.function_panel_canvas = tk.Canvas(function_panel_frame, highlightthickness=0,
                                    bg=main_window.cget("bg"))
         self.function_panel_canvas.pack(fill="both", expand=True)
-        self.function_panel_canvas.bind("<Configure>", lambda event: self._render())
+        self.function_panel_canvas.bind(
+            "<Configure>",
+            lambda event: self._render(preserve_inspection=True, animate_peeks=False))
+        self.function_panel_canvas.bind("<Button-1>", self._on_function_panel_click)
+        self.function_panel_canvas.bind("<Motion>", self._on_function_panel_motion)
 
-        # ---- Variable watch: full width, below board + functions ----
-        # One cell per VARIABLE_WATCH_ROWS entry (name left, value right of
-        # it). _update_variable_watch() fills the values from the current
-        # step's frozen variable_values and highlights what this step changed.
+        # ---- Variable watch: below the active card, in the right column ----
+        # Three stable columns of tracked variables. _update_variable_watch()
+        # fills values from the current step's frozen variable_values and
+        # highlights what this step changed.
         self.variable_watch_default_bg = main_window.cget("bg")
-        variables_frame = ttk.LabelFrame(main_window, text="Variables (live watch)", padding=(8, 4, 8, 4))
-        variables_frame.pack(fill="x", padx=8, pady=(0, 2))
-        variables_frame.columnconfigure(1, weight=1)
-        variables_frame.columnconfigure(3, weight=1)
+        variables_frame = ttk.Frame(right_column_frame, padding=(8, 4, 8, 2))
+        variables_frame.pack(fill="x", pady=(4, 0))
+        for column_index in range(3):
+            variables_frame.columnconfigure(column_index, weight=1)
         self.variable_value_labels = {}
         for row_index, (row_id, row_label) in enumerate(VARIABLE_WATCH_ROWS):
-            grid_row = row_index // 2
-            label_column = 0 if row_index % 2 == 0 else 2
-            tk.Label(variables_frame, text=row_label + " =", anchor="e",
-                     font=("TkFixedFont", 9, "bold"), bg=self.variable_watch_default_bg).grid(
-                         row=grid_row, column=label_column, sticky="e", padx=(8, 2))
-            value_label = tk.Label(variables_frame, text="—", anchor="w", justify="left",
-                                   font=("TkFixedFont", 9), bg=self.variable_watch_default_bg,
-                                   relief="sunken", borderwidth=1, padx=4, wraplength=560)
-            value_label.grid(row=grid_row, column=label_column + 1, sticky="ew", padx=(0, 8), pady=1)
+            grid_row = row_index // 3
+            grid_column = row_index % 3
+            cell_frame = ttk.Frame(variables_frame)
+            cell_frame.grid(row=grid_row, column=grid_column, sticky="ew", padx=(0, 6), pady=1)
+            cell_frame.columnconfigure(1, weight=1)
+            tk.Label(cell_frame, text=row_label + " =", anchor="e",
+                     font=("TkFixedFont", 10, "bold"), bg=self.variable_watch_default_bg).grid(
+                         row=0, column=0, sticky="e", padx=(0, 2))
+            value_label = tk.Label(cell_frame, text="—", anchor="w", justify="left",
+                                   font=("TkFixedFont", 10), bg=self.variable_watch_default_bg,
+                                   relief="sunken", borderwidth=1, padx=4, wraplength=210)
+            value_label.grid(row=0, column=1, sticky="ew")
             self.variable_value_labels[row_id] = value_label
         tk.Label(variables_frame,
                  text="highlighted = changed by this step · — = not assigned yet in this frame · "
                       "row/col shown 1-based as on the board (the code counts from 0)",
                  anchor="w", font=("TkFixedFont", 8), fg="#868e96",
                  bg=self.variable_watch_default_bg).grid(
-                     row=(len(VARIABLE_WATCH_ROWS) + 1) // 2, column=0, columnspan=4, sticky="w", padx=8)
+                     row=(len(VARIABLE_WATCH_ROWS) + 2) // 3, column=0, columnspan=3, sticky="w", pady=(2, 0))
 
-        # ---- Explanation strip: full width, below board + functions + variables ----
-        explanation_strip_frame = ttk.Frame(main_window, padding=(8, 2, 8, 0))
+        # ---- Explanation: below variables in the right column ----
+        explanation_strip_frame = ttk.Frame(right_column_frame, padding=(8, 2, 8, 4))
         explanation_strip_frame.pack(fill="x")
         explanation_strip_frame.columnconfigure(0, weight=1)
         explanation_strip_frame.rowconfigure(0, weight=1)
         self.explanation_label = tk.Label(explanation_strip_frame, text="", anchor="nw", justify="left",
-                            font=("TkDefaultFont", 10), height=2)
+                            font=("TkDefaultFont", 11), height=2)
         self.explanation_label.grid(row=0, column=0, sticky="nsew")
-        self.counters_label = tk.Label(explanation_strip_frame, text="", anchor="ne", justify="right",
-                              font=("TkFixedFont", 9))
-        self.counters_label.grid(row=0, column=1, sticky="ne", padx=(12, 0))
-        # Keep the explanation wrapped to the space left beside counters.
+        # Counters are already in the variables block; keeping the full
+        # width for the explanation lets its text fit in two lines.
         explanation_strip_frame.bind("<Configure>",
                    lambda event: self.explanation_label.config(
-                       wraplength=max(200, event.width
-                                      - self.counters_label.winfo_width() - 24)))
+                       wraplength=max(200, event.width - 16)))
 
-        # One status line under everything: "step 3/78 | place queen ...".
-        self.status_label = ttk.Label(main_window, text="", padding=4)
-        self.status_label.pack()
+        # One bottom row: status text left, transport buttons right.
+        bottom_frame = ttk.Frame(main_window, padding=(8, 2, 8, 10))
+        bottom_frame.pack(fill="x")
+        self.status_label = ttk.Label(bottom_frame, text="", padding=4)
+        self.status_label.pack(side="left", padx=(0, 12))
 
-        # ---- Bottom transport buttons (same in both GUIs) ----
-        transport_buttons_frame = ttk.Frame(main_window, padding=(8, 2, 8, 10))
-        transport_buttons_frame.pack()
+        transport_buttons_frame = ttk.Frame(bottom_frame)
+        transport_buttons_frame.pack(side="right")
         transport_button_definitions = (
             ("Continue", self.on_continue),
             ("Pause", self.on_pause),
@@ -660,6 +680,11 @@ class NQueensGUI:
         main_window.bind("<Right>", lambda event: self.on_next())
         main_window.bind("<Left>", lambda event: self.on_undo())
         main_window.bind("<space>", lambda event: self.on_pause() if self.is_playing else self.on_continue())
+        # Manual inspection: F cycles functions, Shift+F cycles back, Esc
+        # returns to the live step. Ignored while typing in an entry.
+        main_window.bind("<Key-f>", lambda event: self._cycle_inspection())
+        main_window.bind("<Key-F>", lambda event: self._cycle_inspection(reverse=True))
+        main_window.bind("<Escape>", lambda event: self._clear_inspection())
 
         self.reload()
 
@@ -667,11 +692,15 @@ class NQueensGUI:
         """Small colour key under the board: blue=queen, orange=fixed, etc."""
         legend = ttk.Frame(parent, padding=(0, 6, 0, 0))
         legend.pack(fill="x")
+        legend.columnconfigure(0, weight=1)
+        legend.columnconfigure(1, weight=1)
         items = [(QUEEN_MARKER_COLOUR, "queen"), (FIXED_QUEEN_MARKER_COLOUR, "fixed queen"),
                  (ATTACKED_DARK_SQUARE_COLOUR, "attacked"), (DARK_CHECKERBOARD_SQUARE_COLOUR, "free")]
-        for colour, text in items:
-            tk.Label(legend, bg=colour, width=2, relief="solid", borderwidth=1).pack(side="left", padx=(0, 3))
-            ttk.Label(legend, text=text).pack(side="left", padx=(0, 10))
+        for item_index, (colour, text) in enumerate(items):
+            item_frame = ttk.Frame(legend)
+            item_frame.grid(row=item_index // 2, column=item_index % 2, sticky="w", padx=(0, 8), pady=1)
+            tk.Label(item_frame, bg=colour, width=2, relief="solid", borderwidth=1).pack(side="left", padx=(0, 3))
+            ttk.Label(item_frame, text=text).pack(side="left")
         ttk.Label(parent, text="rows = one queen each, columns = positions",
                   foreground="#495057").pack(anchor="w")
 
@@ -692,7 +721,8 @@ class NQueensGUI:
         self.board_size, self.fixed_queens_by_row = board_size, fixed_queens_by_row
         self.recorded_steps, self.step_tape_was_truncated = build_steps(board_size, fixed_queens_by_row, self.show_skipped_squares_var.get())
         self.current_step_index = 0
-        self._render()
+        self._previous_peek_segment_keys = None
+        self._render(animate_peeks=False)
 
     # ----- drawing the chessboard on the canvas -----
     def _draw_board(self):
@@ -785,177 +815,573 @@ class NQueensGUI:
                                     board_top_y + (row + 1) * square_size_pixels - 2,
                                     outline=highlighted_square_outline_colour, width=4)
 
-    def _draw_functions(self, step):
-        """Draw the six function boxes, glow, line highlights and arrows.
+    # ----- sticky stacking-card panel -----
+    @staticmethod
+    def _short_function_name(function_name):
+        return FUNCTION_DISPLAY_NAMES.get(function_name, function_name).removesuffix("()")
 
-        Everything comes from the current step dict, recorded when the
-        tape was built: "responsible_function_name" glows strongest (tone-coloured double
-        outline - Canvas has no blur), "call_stack" ancestors glow dim slate,
-        "highlighted_code_lines" get a yellow band, "active_call_arrow" is the one active arrow (with
-        its argument label), and "recursion_depth" badges the recursive go box.
-        Static arrows are always faintly visible as the call map;
-        Load-only edges are arrow_is_dashed. Arrows route through the corridors
-        between boxes so they never cross a box.
+    @staticmethod
+    def _manual_tag(function_name, ordinal, kind):
+        function_index = list(FUNCTION_BOXES).index(function_name)
+        return f"insp{function_index}_{ordinal}_{kind}"
+
+    def _expanded_ancestor_frames(self, step):
+        """Live ancestor frames, expanding the recursive search function."""
+        responsible = step.get("responsible_function_name")
+        recursion_depth = step.get("recursion_depth") or 0
+        frames = []
+        for function_name in step.get("call_stack") or []:
+            if function_name == "search_from_row":
+                if responsible == function_name:
+                    ancestor_count = max(recursion_depth - 1, 0)
+                else:
+                    ancestor_count = max(recursion_depth, 1)
+                frames.extend((function_name, ordinal) for ordinal in range(1, ancestor_count + 1))
+            else:
+                frames.append((function_name, 1))
+        if frames and responsible != "search_from_row" and frames[-1][0] == responsible:
+            frames = frames[:-1]
+        return frames
+
+    @staticmethod
+    def _logical_code_rows(function_name):
+        """Join pre-wrapped display rows back into logical code lines.
+
+        FUNCTION_BOXES rows were wrapped for the old narrow boxes. The wide
+        active card rejoins continuations (unbalanced brackets, trailing
+        operators/keywords, or a following operator row), then wraps each
+        logical line dynamically to the card width when drawing.
         """
+        def bracket_depth(text):
+            depth = 0
+            quote = None
+            escaped = False
+            for character in text:
+                if quote is not None:
+                    if escaped:
+                        escaped = False
+                    elif character == "\\":
+                        escaped = True
+                    elif character == quote:
+                        quote = None
+                elif character in ("'", '"'):
+                    quote = character
+                elif character in "([{":
+                    depth += 1
+                elif character in ")]}":
+                    depth -= 1
+            return depth
+
+        rows = FUNCTION_BOXES[function_name]["code_lines"]
+        logical_rows = []
+        current = None
+        for line_number, raw_line in enumerate(rows, start=1):
+            stripped = raw_line.strip()
+            indent = len(raw_line) - len(raw_line.lstrip(" "))
+            if current is None:
+                current = {"start": line_number, "numbers": [line_number],
+                           "indent": indent, "parts": [stripped]}
+            else:
+                current["numbers"].append(line_number)
+                current["parts"].append(stripped)
+            joined = " ".join(current["parts"])
+            trailing_words = joined.rstrip(",:").split()
+            incomplete = (
+                bracket_depth(joined) > 0
+                or joined.rstrip().endswith((",", "=", "+", "-", "*", "/", "%", "(", "[", "{", ">", "<"))
+                or (trailing_words and trailing_words[-1] in {"in", "or", "and"})
+            )
+            if not incomplete:
+                continuation_next = False
+                if line_number < len(rows):
+                    next_stripped = rows[line_number].strip()
+                    if next_stripped[:1] in ")]}+-*":
+                        continuation_next = True
+                if not continuation_next:
+                    current["text"] = joined
+                    logical_rows.append(current)
+                    current = None
+        if current is not None:
+            current["text"] = " ".join(current["parts"])
+            logical_rows.append(current)
+        return logical_rows
+
+    def _build_peek_segments(self, step):
+        """Return (ancestor segments, returned segments, represented functions)."""
+        responsible = step.get("responsible_function_name")
+        highlighted_by_function = {}
+        for function_name, line_number in step.get("highlighted_code_lines") or []:
+            highlighted_by_function.setdefault(function_name, []).append(line_number)
+
+        ancestor_segments = []
+        for function_name, ordinal in self._expanded_ancestor_frames(step):
+            highlighted_lines = set(highlighted_by_function.get(function_name, []))
+            highlighted_groups = [row for row in self._logical_code_rows(function_name)
+                                  if highlighted_lines.intersection(row["numbers"])]
+            snippet_starts = tuple(row["start"] for row in highlighted_groups[:2])
+            title = f"{self._short_function_name(function_name)}() · frame {ordinal}"
+            ancestor_segments.append({
+                "kind": "ancestor", "function": function_name, "ordinal": ordinal,
+                "title": title, "snippet_lines": list(snippet_starts),
+                "highlighted_count": len(highlighted_groups),
+                "key": ("ancestor", function_name, ordinal, snippet_starts),
+            })
+
+        returned_segments = []
+        call_stack = step.get("call_stack") or []
+        for function_name, highlighted_lines in highlighted_by_function.items():
+            if function_name == responsible or function_name in call_stack:
+                continue
+            highlighted_set = set(highlighted_lines)
+            highlighted_groups = [row for row in self._logical_code_rows(function_name)
+                                  if highlighted_set.intersection(row["numbers"])]
+            snippet_starts = tuple(row["start"] for row in highlighted_groups[:2])
+            returned_segments.append({
+                "kind": "returned", "function": function_name, "ordinal": 1,
+                "title": f"↩ returned · {self._short_function_name(function_name)}() · frame 1",
+                "snippet_lines": list(snippet_starts),
+                "highlighted_count": len(highlighted_groups),
+                "key": ("returned", function_name, 1, snippet_starts),
+            })
+        # Only the immediate caller may expand with a snippet: highlighted
+        # lines for a recursive function belong to the active deepest frame
+        # (or to the caller that invoked the responsible callee), not to
+        # every ancestor frame of the same function.
+        for segment in ancestor_segments[:-1]:
+            segment["snippet_lines"] = []
+            segment["highlighted_count"] = 0
+            segment["key"] = segment["key"] + ("no-snippet",)
+        if ancestor_segments and ancestor_segments[-1]["function"] == responsible:
+            segment = ancestor_segments[-1]
+            segment["snippet_lines"] = []
+            segment["highlighted_count"] = 0
+            segment["key"] = segment["key"] + ("no-snippet",)
+        represented = {segment["function"] for segment in ancestor_segments + returned_segments}
+        if responsible is not None:
+            represented.add(responsible)
+        return ancestor_segments, returned_segments, represented
+
+    @staticmethod
+    def _peek_segment_height(segment):
+        if segment.get("snippet_lines"):
+            return 22 + STACK_SNIPPET_LINE_HEIGHT * len(segment["snippet_lines"])
+        return STACK_PEEK_STRIP_HEIGHT
+
+    def _fit_peek_segments(self, ancestor_segments, returned_segments, zone_height):
+        """Fit segments into the fixed peek zone, compressing middle frames."""
+        segments = [dict(segment) for segment in ancestor_segments + returned_segments]
+        ancestor_count = len(ancestor_segments)
+
+        def total_height():
+            return sum(self._peek_segment_height(segment) for segment in segments)
+
+        if total_height() > zone_height and ancestor_count > 2:
+            middle = segments[1:ancestor_count - 1]
+            compressed = {
+                "kind": "compressed", "function": middle[0]["function"], "ordinal": 0,
+                "title": f"⋯ +{len(middle)} earlier frames", "snippet_lines": [],
+                "highlighted_count": 0,
+                "key": ("compressed", tuple(segment["key"] for segment in middle)),
+            }
+            segments = [segments[0], compressed] + segments[ancestor_count - 1:]
+
+        if total_height() > zone_height:
+            for segment in segments:
+                if segment["kind"] == "ancestor":
+                    segment["snippet_lines"] = []
+                    segment["key"] = segment["key"] + ("title-only",)
+
+        if total_height() > zone_height:
+            for segment in segments:
+                if segment["kind"] == "returned" and len(segment.get("snippet_lines") or []) > 1:
+                    segment["snippet_lines"] = segment["snippet_lines"][:1]
+                    segment["key"] = segment["key"] + ("one-line",)
+
+        if total_height() > zone_height:
+            segments = [segment for segment in segments if segment["kind"] != "compressed"]
+
+        if total_height() > zone_height and len(segments) > 1:
+            segments = segments[1:]
+
+        return segments
+
+    def _manual_targets(self, step):
+        ancestor_segments, returned_segments, represented = self._build_peek_segments(step)
+        targets = [(segment["function"], segment["ordinal"], "frame") for segment in ancestor_segments]
+        targets.extend((segment["function"], segment["ordinal"], "returned") for segment in returned_segments)
+        absent = [name for name in sorted(FUNCTION_BOXES, key=lambda n: FUNCTION_BOX_GRID_POSITIONS[n])
+                  if name not in represented]
+        targets.extend((function_name, 1, "absent") for function_name in absent)
+        return targets
+
+    def _cancel_peek_animation(self):
+        if self._peek_animation_after_id is not None:
+            try:
+                self.function_panel_canvas.after_cancel(self._peek_animation_after_id)
+            except Exception:
+                pass
+            self._peek_animation_after_id = None
+        self._animating_peek_keys = frozenset()
+
+    def _advance_peek_animation(self, frame_index):
+        self._peek_animation_after_id = None
+        if not self.recorded_steps:
+            return
+        step = self.recorded_steps[self.current_step_index]
+        if frame_index < PEEK_ANIMATION_STEPS:
+            self._draw_functions(step, _peek_progress=frame_index / PEEK_ANIMATION_STEPS,
+                                 _entering_keys=self._animating_peek_keys, _animate_peeks=False)
+            self._peek_animation_after_id = self.function_panel_canvas.after(
+                PEEK_ANIMATION_FRAME_MS, lambda: self._advance_peek_animation(frame_index + 1))
+        else:
+            entering_keys = self._animating_peek_keys
+            self._animating_peek_keys = frozenset()
+            self._draw_functions(step, _peek_progress=1.0,
+                                 _entering_keys=entering_keys, _animate_peeks=False)
+
+    def _clear_inspection(self):
+        if not self.recorded_steps:
+            return
+        self.inspected_function_name = None
+        self.inspected_frame_ordinal = None
+        self.inspected_kind = None
+        self._cancel_peek_animation()
+        self._draw_functions(self.recorded_steps[self.current_step_index], _animate_peeks=False)
+
+    def _cycle_inspection(self, reverse=False):
+        focus_widget = self.main_window.focus_get()
+        try:
+            focus_class = focus_widget.winfo_class() if focus_widget is not None else ""
+        except Exception:
+            focus_class = ""
+        if focus_class in {"Entry", "TEntry", "Spinbox", "TSpinbox", "Text"}:
+            return
+        if not self.recorded_steps:
+            return
+        step = self.recorded_steps[self.current_step_index]
+        targets = self._manual_targets(step)
+        if not targets:
+            return
+        current = (self.inspected_function_name, self.inspected_frame_ordinal, self.inspected_kind)
+        if current in targets:
+            current_index = targets.index(current)
+            next_index = (current_index - 1) % len(targets) if reverse else (current_index + 1) % len(targets)
+        else:
+            next_index = len(targets) - 1 if reverse else 0
+        self.inspected_function_name, self.inspected_frame_ordinal, self.inspected_kind = targets[next_index]
+        self._cancel_peek_animation()
+        self._draw_functions(step, _animate_peeks=False)
+
+    def _manual_tag_target(self, item_id):
+        for tag in self.function_panel_canvas.gettags(item_id):
+            if not tag.startswith("insp"):
+                continue
+            try:
+                index_part, ordinal_part, kind = tag[4:].split("_", 2)
+                function_name = list(FUNCTION_BOXES)[int(index_part)]
+                return function_name, int(ordinal_part), kind
+            except Exception:
+                continue
+        return None
+
+    def _on_function_panel_click(self, event):
+        if not self.recorded_steps:
+            return
+        clicked_items = self.function_panel_canvas.find_closest(event.x, event.y)
+        target = None
+        for item_id in clicked_items:
+            target = self._manual_tag_target(item_id)
+            if target is not None:
+                break
+        if target is None:
+            return
+        current = (self.inspected_function_name, self.inspected_frame_ordinal, self.inspected_kind)
+        step = self.recorded_steps[self.current_step_index]
+        responsible = step.get("responsible_function_name")
+        active_ordinal = (step.get("recursion_depth") or 1) if responsible == "search_from_row" else 1
+        if target == current or (target[0] == responsible and target[1] == active_ordinal and target[2] == "frame"):
+            self._clear_inspection()
+            return
+        self.inspected_function_name, self.inspected_frame_ordinal, self.inspected_kind = target
+        self._cancel_peek_animation()
+        self._draw_functions(step, _animate_peeks=False)
+
+    def _on_function_panel_motion(self, event):
+        cursor = ""
+        for item_id in self.function_panel_canvas.find_closest(event.x, event.y):
+            if self._manual_tag_target(item_id) is not None:
+                cursor = "hand2"
+                break
+        self.function_panel_canvas.config(cursor=cursor)
+
+    def _draw_functions(self, step, _peek_progress=1.0, _entering_keys=None, _animate_peeks=True):
+        """Draw absent chips, the fixed peek zone, and the large active card."""
         canvas = self.function_panel_canvas
         canvas.delete("all")
         width = max(canvas.winfo_width(), 60)
         height = max(canvas.winfo_height(), 60)
-        gap_between_boxes_pixels, outer_padding_pixels = 18, 6
-        grid_column_count, grid_row_count = 3, 2
-        box_width_pixels = (width - 2 * outer_padding_pixels - gap_between_boxes_pixels * (grid_column_count - 1)) / grid_column_count
-        box_height_pixels = (height - 2 * outer_padding_pixels - gap_between_boxes_pixels * (grid_row_count - 1)) / grid_row_count
-        function_panel_font_size = max(8, min(10, int(box_width_pixels / 27)))
-        canvas_background_colour = canvas.cget("bg")
+        pad = 8
+        chip_height = 30
+        peek_zone_height = STACK_PEEK_STRIP_HEIGHT * STACK_PEEK_MAX_STRIPS
+        gap = 6
+        left = pad
+        right = width - pad
+        peek_top = pad + chip_height + 4
+        peek_bottom = peek_top + peek_zone_height
+        active_top = peek_bottom + gap
+        active_bottom = height - pad
+        active_height = max(80, active_bottom - active_top)
 
-        function_box_positions = {}
-        for function_name, (grid_row, grid_column) in FUNCTION_BOX_GRID_POSITIONS.items():
-            box_left_edge = outer_padding_pixels + grid_column * (box_width_pixels + gap_between_boxes_pixels)
-            box_top_edge = outer_padding_pixels + grid_row * (box_height_pixels + gap_between_boxes_pixels)
-            function_box_positions[function_name] = (box_left_edge, box_top_edge, box_left_edge + box_width_pixels, box_top_edge + box_height_pixels)
+        ancestor_segments, returned_segments, represented = self._build_peek_segments(step)
+        segments = self._fit_peek_segments(ancestor_segments, returned_segments, peek_zone_height)
+        current_keys = tuple(segment["key"] for segment in segments)
 
-        def box_centre(function_name):
-            box_left_edge, box_top_edge, box_right_edge, box_bottom_edge = function_box_positions[function_name]
-            return ((box_left_edge + box_right_edge) / 2, (box_top_edge + box_bottom_edge) / 2)
+        if _peek_progress == 1.0 and _entering_keys is None:
+            previous_keys = self._previous_peek_segment_keys or ()
+            entering_keys = frozenset(current_keys) - frozenset(previous_keys)
+            if _animate_peeks and entering_keys and self._previous_peek_segment_keys is not None:
+                self._animating_peek_keys = entering_keys
+                self._draw_functions(step, _peek_progress=0.0,
+                                     _entering_keys=entering_keys, _animate_peeks=False)
+                self._peek_animation_after_id = canvas.after(
+                    PEEK_ANIMATION_FRAME_MS, lambda: self._advance_peek_animation(1))
+                return
+            entering_keys = frozenset()
+        else:
+            entering_keys = _entering_keys or frozenset()
+
+        tone_colour = (STEP_TONE_COLOURS[step["step_tone"]] if step.get("step_tone")
+                       else ACTIVE_CALL_ARROW_DEFAULT_COLOUR)
+        highlighted_lines_set = set(step.get("highlighted_code_lines") or [])
+
+        # Fixed active-code size for every function/step at this window size.
+        # Logical lines are wrapped dynamically to the card width, so the
+        # fit test counts rendered sub-rows at each candidate size.
+        def char_width(font_size):
+            # Average lowercase advance: TkFixedFont may be substituted by a
+            # proportional font, for which measuring "M" overestimates code.
+            try:
+                sample = "abcdefghijklmnopqrstuvwxyz"
+                measured = int(canvas.tk.call("font", "measure", ("TkFixedFont", font_size), sample))
+                return max(1, int(round(measured / len(sample))))
+            except Exception:
+                return max(1, int(font_size * 0.62))
+
+        def text_width(text, font_size, bold=False):
+            font = ("TkFixedFont", font_size, "bold") if bold else ("TkFixedFont", font_size)
+            try:
+                return int(canvas.tk.call("font", "measure", font, text))
+            except Exception:
+                return len(text) * char_width(font_size)
+
+        def line_spacing_for(font_size):
+            try:
+                linespace = int(canvas.tk.call("font", "metrics", ("TkFixedFont", font_size), "-linespace"))
+            except Exception:
+                linespace = int(font_size * 1.55)
+            return linespace + 2
+
+        def wrapped_row_count(function_name, font_size):
+            available_chars = max(12, int((right - left - 70) / char_width(font_size)))
+            total = 0
+            for logical_row in self._logical_code_rows(function_name):
+                width = max(10, available_chars - logical_row["indent"])
+                total += max(1, len(textwrap.wrap(logical_row["text"], width=width,
+                                                   break_long_words=False, break_on_hyphens=False)))
+            return total
+
+        code_font_size = ACTIVE_CODE_FONT_MIN
+        code_line_spacing = line_spacing_for(code_font_size)
+        chosen_size = None
+        for size in range(ACTIVE_CODE_FONT_MAX, ACTIVE_CODE_FONT_MIN - 1, -1):
+            spacing = line_spacing_for(size)
+            header_reserve = spacing + 38
+            max_wrapped_rows = max(wrapped_row_count(name, size) for name in FUNCTION_BOXES)
+            if header_reserve + max_wrapped_rows * spacing + 6 <= active_height:
+                chosen_size = size
+                code_line_spacing = spacing
+                break
+        if chosen_size is None and self.main_window.winfo_height() < 830:
+            # Below the target window, degrade font size (with correct line
+            # spacing) rather than overlapping glyphs.
+            for size in range(ACTIVE_CODE_FONT_MIN - 1, 7, -1):
+                spacing = line_spacing_for(size)
+                header_reserve = spacing + 38
+                max_wrapped_rows = max(wrapped_row_count(name, size) for name in FUNCTION_BOXES)
+                if header_reserve + max_wrapped_rows * spacing + 6 <= active_height:
+                    chosen_size = size
+                    code_font_size = size
+                    code_line_spacing = spacing
+                    break
+        if chosen_size is None:
+            header_reserve = line_spacing_for(code_font_size) + 38
+            max_wrapped_rows = max(wrapped_row_count(name, code_font_size) for name in FUNCTION_BOXES)
+            code_line_spacing = max(10, (active_height - header_reserve - 6) // max_wrapped_rows)
+        else:
+            code_font_size = chosen_size
+        char_width_pixels = char_width(code_font_size)
+
+        # --- absent-function chips (fixed header row) ---
+        absent_functions = [name for name in sorted(FUNCTION_BOXES, key=lambda n: FUNCTION_BOX_GRID_POSITIONS[n])
+                            if name not in represented]
+        chip_x = left
+        for function_name in absent_functions:
+            if self.inspected_function_name == function_name:
+                state = "inspecting"
+            elif function_name in SETUP_ONLY_FUNCTIONS:
+                state = "setup"
+            else:
+                state = "idle"
+            chip_text = f"{self._short_function_name(function_name)} · {state}"
+            chip_width = min(right - chip_x, text_width(chip_text, 10) + 18)
+            if chip_width < 70:
+                break
+            is_inspected = self.inspected_function_name == function_name
+            manual_tag = self._manual_tag(function_name, 1, "absent")
+            canvas.create_rectangle(
+                chip_x, pad, chip_x + chip_width, pad + 24,
+                fill="#ffe8cc" if is_inspected else (SETUP_FUNCTION_FILL_COLOUR if function_name in SETUP_ONLY_FUNCTIONS else "white"),
+                outline="#f08c00" if is_inspected else "#adb5bd", width=2 if is_inspected else 1,
+                tags=(manual_tag,))
+            canvas.create_text(
+                chip_x + chip_width / 2, pad + 12, text=chip_text, anchor="center",
+                font=("TkFixedFont", 10, "bold" if is_inspected else "normal"),
+                fill="#212529", tags=(manual_tag,))
+            chip_x += chip_width + 6
+
+        # --- peek strips, bottom-up so entering strips emerge from behind ---
+        highlighted_by_function = {}
+        for function_name, line_number in highlighted_lines_set:
+            highlighted_by_function.setdefault(function_name, []).append(line_number)
+        y_cursor = peek_bottom
+        for segment in reversed(segments):
+            segment_height = self._peek_segment_height(segment)
+            segment_top = y_cursor - segment_height
+            offset = (1.0 - _peek_progress) * segment_height if segment["key"] in entering_keys else 0
+            draw_top = segment_top + offset
+            manual_tag = self._manual_tag(segment["function"], segment["ordinal"], segment["kind"])
+            is_returned = segment["kind"] == "returned"
+            canvas.create_rectangle(
+                left, draw_top, right, draw_top + segment_height,
+                fill="#fff3bf" if is_returned else "white",
+                outline=tone_colour if is_returned else "#868e96",
+                width=2 if is_returned else 1, dash=(4, 2) if segment["kind"] == "compressed" else None,
+                tags=(manual_tag,))
+            canvas.create_text(
+                left + 8, draw_top + 3, text=segment["title"], anchor="nw",
+                font=("TkFixedFont", 11, "bold"), fill="#212529", tags=(manual_tag,))
+            logical_by_start = {row["start"]: row for row in self._logical_code_rows(segment["function"])}
+            for snippet_index, line_number in enumerate(segment.get("snippet_lines") or []):
+                logical_row = logical_by_start.get(line_number)
+                if logical_row is None:
+                    continue
+                line_top = draw_top + 20 + snippet_index * STACK_SNIPPET_LINE_HEIGHT
+                code_text = logical_row["text"]
+                available_chars = max(12, int((right - left - 70) / char_width(10)))
+                display_text = (code_text if len(code_text) <= available_chars
+                                else code_text[:available_chars - 1].rstrip() + "…")
+                canvas.create_text(
+                    left + 10, line_top, text=str(line_number), anchor="nw",
+                    font=("TkFixedFont", 9), fill="#868e96", tags=(manual_tag,))
+                canvas.create_text(
+                    left + 44 + logical_row["indent"] * char_width(10), line_top, text=display_text,
+                    anchor="nw", font=("TkFixedFont", 10), fill="#212529", tags=(manual_tag,))
+            remaining = segment.get("highlighted_count", 0) - len(segment.get("snippet_lines") or [])
+            if remaining > 0:
+                canvas.create_text(
+                    right - 10, draw_top + 20, text=f"⋯ +{remaining}", anchor="ne",
+                    font=("TkFixedFont", 10), fill="#868e96", tags=(manual_tag,))
+            y_cursor = segment_top
+
+        # --- one large active/inspected function card, fixed geometry ---
+        responsible = step.get("responsible_function_name")
+        if self.inspected_function_name is not None:
+            front_function = self.inspected_function_name
+            front_ordinal = self.inspected_frame_ordinal or 1
+        else:
+            front_function = responsible
+            front_ordinal = (step.get("recursion_depth") or 1) if responsible == "search_from_row" else 1
+        is_inspecting = self.inspected_function_name is not None
+        card_outline = "#f08c00" if is_inspecting else tone_colour
+        if not is_inspecting:
+            canvas.create_rectangle(left - 3, active_top - 3, right + 3, active_bottom + 3,
+                                    outline=card_outline, width=3, fill="")
+        canvas.create_rectangle(left, active_top, right, active_bottom,
+                                outline=card_outline, width=3 if is_inspecting else 2, fill="white")
+
+        title = FUNCTION_BOXES[front_function]["title"]
+        if front_function == "search_from_row" and front_ordinal > 1:
+            title += f" · frame {front_ordinal}"
+        title_id = canvas.create_text(
+            left + 10, active_top + 6, text=title, anchor="nw",
+            font=("TkFixedFont", code_font_size, "bold"), fill="#212529")
+        if front_function in SETUP_ONLY_FUNCTIONS and is_inspecting:
+            canvas.create_text(
+                right - 10, active_top + 8, text="setup · Load only", anchor="ne",
+                font=("TkFixedFont", 9), fill="#868e96")
+
+        code_top = active_top + 6 + code_line_spacing + 2
+        if is_inspecting:
+            banner_top = code_top
+            canvas.create_rectangle(
+                left + 6, banner_top, right - 6, banner_top + 20,
+                fill="#ffe8cc", outline="#f08c00", width=1)
+            canvas.create_text(
+                left + 12, banner_top + 3,
+                text=(f"Inspecting {self._short_function_name(front_function)}() · frame {front_ordinal} "
+                      f"· not executing — Esc returns to live step"),
+                anchor="nw", font=("TkFixedFont", 10, "bold"), fill="#7a3b00")
+            code_top = banner_top + 24
 
         active_call_arrow = tuple(step["active_call_arrow"]) if step.get("active_call_arrow") else None
-        active_arrow_colour = (STEP_TONE_COLOURS[step["step_tone"]] if step.get("step_tone")
-                         else ACTIVE_CALL_ARROW_DEFAULT_COLOUR)
+        if active_call_arrow and not is_inspecting:
+            arrow_text = (f"{self._short_function_name(active_call_arrow[0])} → "
+                          f"{self._short_function_name(active_call_arrow[1])} · {active_call_arrow[2]}")
+            arrow_width = text_width(arrow_text, 10, True) + 36
+            title_bounds = canvas.bbox(title_id) or (left, active_top, left + 10, active_top)
+            arrow_left = max(title_bounds[2] + 12, right - 10 - arrow_width)
+            canvas.create_rectangle(arrow_left, active_top + 5, arrow_left + arrow_width, active_top + 27,
+                                    fill=tone_colour, outline="")
+            canvas.create_text(arrow_left + arrow_width / 2, active_top + 16, text=arrow_text,
+                               anchor="center", font=("TkFixedFont", 10, "bold"), fill="white")
 
-        # --- arrows first (under the boxes), active label saved for last
-        pending_active_arrow_labels = []
-        for source_function_name, destination_function_name, static_call_arrow_label, arrow_is_dashed in FUNCTION_CALL_ARROWS:
-            is_currently_active = active_call_arrow is not None and active_call_arrow[:2] == (source_function_name, destination_function_name)
-            arrow_colour = active_arrow_colour if is_currently_active else STATIC_CALL_ARROW_COLOUR
-            arrow_style_options = {"fill": arrow_colour, "width": 4 if is_currently_active else 2,
-                      "arrow": "last",
-                      "arrowshape": (10, 12, 5) if is_currently_active else (8, 10, 4)}
-            if arrow_is_dashed:
-                arrow_style_options["dash"] = (4, 3)
-            if source_function_name == destination_function_name:  # self-loop of go, in the corridor above its box
-                box_left_edge, box_top_edge, box_right_edge, box_bottom_edge = function_box_positions[source_function_name]
-                arrow_route_points = [box_right_edge - 26, box_top_edge, box_right_edge - 26, box_top_edge - 9, box_right_edge - 6, box_top_edge - 9, box_right_edge - 6, box_top_edge + 4]
-                active_label_centre_position = (box_right_edge - 16, box_top_edge - 9)
-            else:
-                source_box_left_edge, source_box_top_edge, source_box_right_edge, source_box_bottom_edge = function_box_positions[source_function_name]
-                destination_box_left_edge, destination_box_top_edge, destination_box_right_edge, destination_box_bottom_edge = function_box_positions[destination_function_name]
-                source_box_centre_x, source_box_centre_y = box_centre(source_function_name)
-                destination_box_centre_x, destination_box_centre_y = box_centre(destination_function_name)
-                source_grid_row, source_grid_column = FUNCTION_BOX_GRID_POSITIONS[source_function_name]
-                destination_grid_row, destination_grid_column = FUNCTION_BOX_GRID_POSITIONS[destination_function_name]
-                if source_grid_row == destination_grid_row:  # same grid_row: straight through the side corridor
-                    if destination_box_centre_x > source_box_centre_x:
-                        arrow_route_points = [source_box_right_edge + 2, source_box_centre_y, destination_box_left_edge - 3, destination_box_centre_y]
-                    else:
-                        arrow_route_points = [source_box_left_edge - 2, source_box_centre_y, destination_box_right_edge + 3, destination_box_centre_y]
-                    active_label_centre_position = ((source_box_left_edge + source_box_right_edge + destination_box_left_edge + destination_box_right_edge) / 4, source_box_centre_y)
-                elif source_grid_column == destination_grid_column:  # same column: straight through horizontal corridor
-                    if destination_box_centre_y > source_box_centre_y:
-                        arrow_route_points = [source_box_centre_x, source_box_bottom_edge + 2, destination_box_centre_x, destination_box_top_edge - 3]
-                    else:
-                        arrow_route_points = [source_box_centre_x, source_box_top_edge - 2, destination_box_centre_x, destination_box_bottom_edge + 3]
-                    active_label_centre_position = (source_box_centre_x, (source_box_bottom_edge + destination_box_top_edge) / 2)
-                else:  # elbow: down into the corridor, across, then into destination_function_name
-                    horizontal_corridor_centre_y = (source_box_bottom_edge + destination_box_top_edge) / 2 if destination_box_centre_y > source_box_centre_y else (destination_box_bottom_edge + source_box_top_edge) / 2
-                    if destination_box_centre_y > source_box_centre_y:
-                        arrow_route_points = [source_box_centre_x, source_box_bottom_edge + 2, source_box_centre_x, horizontal_corridor_centre_y, destination_box_centre_x, horizontal_corridor_centre_y, destination_box_centre_x, destination_box_top_edge - 3]
-                    else:
-                        arrow_route_points = [source_box_centre_x, source_box_top_edge - 2, source_box_centre_x, horizontal_corridor_centre_y, destination_box_centre_x, horizontal_corridor_centre_y, destination_box_centre_x, destination_box_bottom_edge + 3]
-                    active_label_centre_position = ((source_box_centre_x + destination_box_centre_x) / 2, horizontal_corridor_centre_y)
-            canvas.create_line(arrow_route_points, **arrow_style_options)
-            if is_currently_active:
-                pending_active_arrow_labels.append((active_label_centre_position[0], active_label_centre_position[1], active_call_arrow[2]))
-
-        # --- boxes, glow, titles, highlighted_lines_set lines
-        highlighted_lines_set = set(step.get("highlighted_code_lines") or [])
-        highlighted_function_names = {function_name for function_name, _line in highlighted_lines_set}
-        call_stack = step.get("call_stack") or []
-        for function_name, (grid_row, grid_column) in sorted(FUNCTION_BOX_GRID_POSITIONS.items(), key=lambda position_item: position_item[1]):
-            box_left_edge, box_top_edge, box_right_edge, box_bottom_edge = function_box_positions[function_name]
-            is_currently_active = function_name == step.get("responsible_function_name")
-            is_on_the_call_stack = function_name in call_stack
-            has_a_secondary_highlighted_line = function_name in highlighted_function_names and not is_currently_active and not is_on_the_call_stack
-            is_setup_only_function = function_name in SETUP_ONLY_FUNCTIONS
-            text_should_be_dimmed = is_setup_only_function and not is_currently_active
-            if is_currently_active:
-                canvas.create_rectangle(box_left_edge - 4, box_top_edge - 4, box_right_edge + 4, box_bottom_edge + 4,
-                                        outline=active_arrow_colour, width=3, fill="")
-                canvas.create_rectangle(box_left_edge, box_top_edge, box_right_edge, box_bottom_edge,
-                                        outline=active_arrow_colour, width=2, fill="white")
-            elif is_on_the_call_stack or has_a_secondary_highlighted_line:
-                canvas.create_rectangle(box_left_edge, box_top_edge, box_right_edge, box_bottom_edge,
-                                        outline=DIMMED_FUNCTION_OUTLINE_COLOUR, width=2, fill="white")
-            else:
-                canvas.create_rectangle(box_left_edge, box_top_edge, box_right_edge, box_bottom_edge, outline=INACTIVE_FUNCTION_OUTLINE_COLOUR,
-                                        width=1,
-                                        fill=SETUP_FUNCTION_FILL_COLOUR if is_setup_only_function else "white")
-            box_text_colour = ("#868e96" if text_should_be_dimmed else
-                         "#212529" if (is_currently_active or is_on_the_call_stack) else "#495057")
-            title_text_id = canvas.create_text(
-                box_left_edge + 8, box_top_edge + 6, text=FUNCTION_BOXES[function_name]["title"], anchor="nw",
-                font=("TkFixedFont", function_panel_font_size, "bold"),
-                fill="#868e96" if text_should_be_dimmed else "#212529")
-            first_code_line_top = box_top_edge + 6 + int(function_panel_font_size * 1.5) + 4
-            if is_setup_only_function:
-                canvas.create_text(
-                    box_left_edge + 8, first_code_line_top, text="setup · Load only", anchor="nw",
-                    font=("TkFixedFont", max(7, function_panel_font_size - 2)), fill="#868e96")
-                first_code_line_top += int(function_panel_font_size * 1.3) + 2
-            if function_name == "search_from_row" and step.get("recursion_depth") is not None and "search_from_row" in call_stack:
-                title_text_bounds = canvas.bbox(title_text_id)
-                if title_text_bounds:
-                    canvas.create_text(
-                        title_text_bounds[2] + 6, box_top_edge + 6, text=f"×{step['recursion_depth']}",
-                        anchor="nw", font=("TkFixedFont", function_panel_font_size, "bold"),
-                        fill=active_arrow_colour)
-            canvas.create_line(box_left_edge + 6, first_code_line_top - 3, box_right_edge - 6, first_code_line_top - 3,
-                               fill="#dee2e6", width=1)
-            # Real code lines can be long and a box can hold many of them,
-            # so shrink this box's font and line spacing just enough to fit.
-            box_code_lines = FUNCTION_BOXES[function_name]["code_lines"]
-            longest_line_length = max((len(line_text) for line_text in box_code_lines), default=1)
-            box_code_font_size = max(6, min(function_panel_font_size, int((box_width_pixels - 30) / (longest_line_length * 0.62))))
-            box_code_line_spacing = max(9, int(box_code_font_size * 1.55))
-            available_code_height = int(box_bottom_edge - first_code_line_top - 4)
-            if box_code_lines and len(box_code_lines) * box_code_line_spacing > available_code_height:
-                box_code_line_spacing = max(6, available_code_height // len(box_code_lines))
-                if box_code_line_spacing < box_code_font_size + 2:
-                    box_code_font_size = max(6, box_code_line_spacing - 2)
-            # Leading spaces are the block indent (2 spaces per level: under
-            # a for/if header, dedented at else/return). Shift the text right
-            # by that indent and draw a faint vertical guide per level, so
-            # the scope of each block (incl. doubly-nested lines) is visible.
-            indent_pixels_per_space = box_code_font_size * 0.62
-            for code_line_number, code_line_text in enumerate(box_code_lines, start=1):
-                current_code_line_top = first_code_line_top + (code_line_number - 1) * box_code_line_spacing
-                if (function_name, code_line_number) in highlighted_lines_set:
-                    canvas.create_rectangle(box_left_edge + 4, current_code_line_top - 2, box_right_edge - 4,
-                                            current_code_line_top + box_code_line_spacing - 2,
+        canvas.create_line(left + 6, code_top - 3, right - 6, code_top - 3, fill="#dee2e6", width=1)
+        rendered_row_index = 0
+        available_chars = max(12, int((right - left - 70) / char_width_pixels))
+        rows_overflowed = False
+        for logical_row in self._logical_code_rows(front_function):
+            if rows_overflowed:
+                break
+            wrap_width = max(10, available_chars - logical_row["indent"])
+            sub_texts = textwrap.wrap(logical_row["text"], width=wrap_width,
+                                      break_long_words=False, break_on_hyphens=False) or [""]
+            is_highlighted = any((front_function, number) in highlighted_lines_set
+                                 for number in logical_row["numbers"])
+            for sub_index, sub_text in enumerate(sub_texts):
+                current_line_top = code_top + rendered_row_index * code_line_spacing
+                rendered_row_index += 1
+                if current_line_top + code_line_spacing > active_bottom - 2:
+                    rows_overflowed = True
+                    break
+                if is_highlighted:
+                    canvas.create_rectangle(left + 4, current_line_top - 2, right - 4,
+                                            current_line_top + code_line_spacing - 2,
                                             fill=HIGHLIGHTED_LINE_COLOUR, outline="")
-                leading_space_count = len(code_line_text) - len(code_line_text.lstrip(" "))
-                indent_level_count = leading_space_count // 2
-                for indent_level in range(1, indent_level_count + 1):
-                    indent_guide_x = box_left_edge + 22 + indent_level * 2 * indent_pixels_per_space - 3
-                    canvas.create_line(indent_guide_x, current_code_line_top - 2,
-                                       indent_guide_x, current_code_line_top + box_code_line_spacing - 2,
+                for indent_level in range(1, logical_row["indent"] // 2 + 1):
+                    indent_guide_x = left + 36 + indent_level * 2 * char_width_pixels - 3
+                    canvas.create_line(indent_guide_x, current_line_top - 2,
+                                       indent_guide_x, current_line_top + code_line_spacing - 2,
                                        fill="#ced4da", width=1)
-                canvas.create_text(box_left_edge + 8, current_code_line_top, text=str(code_line_number), anchor="nw",
-                                   font=("TkFixedFont", max(6, box_code_font_size - 1)),
-                                   fill="#868e96")
-                canvas.create_text(box_left_edge + 22 + leading_space_count * indent_pixels_per_space, current_code_line_top, text=code_line_text.lstrip(" "), anchor="nw",
-                                   font=("TkFixedFont", box_code_font_size),
-                                   fill=box_text_colour)
+                if sub_index == 0:
+                    canvas.create_text(left + 10, current_line_top, text=str(logical_row["start"]), anchor="nw",
+                                       font=("TkFixedFont", max(9, code_font_size - 2)), fill="#868e96")
+                canvas.create_text(left + 36 + logical_row["indent"] * char_width_pixels, current_line_top,
+                                   text=sub_text, anchor="nw",
+                                   font=("TkFixedFont", code_font_size), fill="#212529")
 
-        # --- active arrow label last, so it stays readable on top
-        for active_label_centre_x, current_code_line_top, active_label_text in pending_active_arrow_labels:
-            active_label_background_width = len(active_label_text) * function_panel_font_size * 0.62 + 10
-            active_label_background_height = function_panel_font_size + 9
-            canvas.create_rectangle(active_label_centre_x - active_label_background_width / 2, current_code_line_top - active_label_background_height / 2,
-                                    active_label_centre_x + active_label_background_width / 2, current_code_line_top + active_label_background_height / 2,
-                                    fill=canvas_background_colour, outline="")
-            canvas.create_text(active_label_centre_x, current_code_line_top, text=active_label_text, anchor="center",
-                               font=("TkFixedFont", max(8, function_panel_font_size - 1), "bold"),
-                               fill=active_arrow_colour)
+        if _peek_progress == 1.0:
+            self._previous_peek_segment_keys = current_keys
+            self._peek_animation_after_id = None
 
     def _format_variable_watch(self, step):
         """Turn one step's frozen variable_values into watch-panel text.
@@ -1040,15 +1466,20 @@ class NQueensGUI:
             value_changed = bool(previous_texts) and previous_texts.get(row_id) != current_text
             value_label.config(text=current_text,
                                bg=VARIABLE_WATCH_CHANGED_COLOUR if value_changed else self.variable_watch_default_bg,
-                               font=("TkFixedFont", 9, "bold") if value_changed else ("TkFixedFont", 9))
+                               font=("TkFixedFont", 10, "bold") if value_changed else ("TkFixedFont", 10))
 
-    def _render(self):
+    def _render(self, preserve_inspection=False, animate_peeks=True):
         """Redraw everything for the current step (board + panel + status)."""
         if not self.recorded_steps:
             return
+        if not preserve_inspection:
+            self.inspected_function_name = None
+            self.inspected_frame_ordinal = None
+            self.inspected_kind = None
+        self._cancel_peek_animation()
         step = self.recorded_steps[self.current_step_index]
         self._draw_board()
-        self._draw_functions(step)
+        self._draw_functions(step, _animate_peeks=animate_peeks)
         self._update_variable_watch(step)
 
         # Explanation prefix from the responsible function + its local
@@ -1057,14 +1488,19 @@ class NQueensGUI:
         function_name = step.get("responsible_function_name")
         line_numbers_for_active_function = [str(line_number) for line_function_name, line_number in step.get("highlighted_code_lines", []) if line_function_name == function_name]
         if function_name and line_numbers_for_active_function:
-            explanation_text_to_show = f"{FUNCTION_DISPLAY_NAMES.get(function_name, function_name)} › {', '.join(line_numbers_for_active_function)} — {step['why']}"
+            primary_line_number = int(line_numbers_for_active_function[0])
+            primary_code_text = ""
+            if function_name in FUNCTION_BOXES:
+                for logical_row in self._logical_code_rows(function_name):
+                    if primary_line_number in logical_row["numbers"]:
+                        primary_code_text = logical_row["text"]
+                        break
+            explanation_text_to_show = (
+                f"{FUNCTION_DISPLAY_NAMES.get(function_name, function_name)} › "
+                f"{', '.join(line_numbers_for_active_function)}: {primary_code_text} — {step['why']}")
         else:
             explanation_text_to_show = step["why"]
         self.explanation_label.config(text=explanation_text_to_show)
-
-        self.counters_label.config(
-            text=(f"rows entered {step['row_searches_entered']} · skipped squares {step['skipped_squares_count']}"
-                  f" · solutions {step['solutions_found_so_far']}"))
 
         if self.step_tape_was_truncated:
             tail = " (truncated: use small N)"
@@ -1092,8 +1528,9 @@ class NQueensGUI:
             self.is_playing = False
             return
         self.current_step_index += 1
-        self._render()
-        self.main_window.after(int(self.playback_delay_milliseconds_var.get()), self._tick)
+        delay_ms = int(self.playback_delay_milliseconds_var.get())
+        self._render(animate_peeks=delay_ms >= PEEK_ANIMATION_STEPS * PEEK_ANIMATION_FRAME_MS)
+        self.main_window.after(delay_ms, self._tick)
 
     def on_pause(self):
         self.is_playing = False
