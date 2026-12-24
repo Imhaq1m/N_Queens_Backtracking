@@ -11,11 +11,11 @@ Left side:  the city map. Dark '#' squares are buildings (they block the
             The faint dashed circle shows the range R; the green/red
             tint is the exact truth (it respects buildings).
 Right side: one box per CCTV function that produced the steps, each
-            with short pseudo-code. Lines inside a for/if block are indented
+            showing real code from that function. Lines inside a for/if block are indented
             (2 spaces per level; else/return dedents), so block scope is visible.
             The box responsible for the current
             step glows (same colour as the map cell outline), the exact
-            pseudo-code line is highlighted yellow, and arrows show
+            code line is highlighted yellow, and arrows show
             which function called which, with argument labels.
 Variables:  a live watch panel freezes each variable's current value at
             the highlighted line (— = not assigned yet in this frame);
@@ -105,70 +105,111 @@ VARIABLE_WATCH_CHANGED_COLOUR = "#fff3bf"   # pale yellow: value changed by this
 # terminal-only, and trivial/plumbing helpers (street_buildings,
 # street_cells, cover_of, the bounds calls, the geometry internals
 # coverage_from/segment_blocked/segment_touches_rectangle) appear as named lines
-# inside the box of the function that calls them. Lines are short
-# pseudo-code (<= 36 chars including indent), locally numbered from 1 per box.
-# Leading spaces are the block indent (2 spaces per level): a line under a
-# for/if header is indented, an else/return line dedents. Each
-# trace step records "responsible_function_name"/"highlighted_pseudo_code_lines"/"call_stack"/"active_call_arrow"/"recursion_depth" for these.
+# inside the box of the function that calls them. Lines are real code
+# copied from cctv_scenario.py: only the lines that matter for the search
+# are shown, long lines are wrapped onto a continuation row, and the
+# indent is compressed to 2 spaces per level so the code fits the boxes.
+# Lines are locally numbered from 1 per box. Each
+# trace step records "responsible_function_name"/"highlighted_code_lines"/"call_stack"/"active_call_arrow"/"recursion_depth" for these.
 FUNCTION_BOXES = {
     "parse_pillars": {
         "title": "parse_pillars(text, grid)",
-        "pseudo_code_lines": [
-            "split text on commas",
-            "for each entry (row:col):",
-            "  convert 1-based to 0-based",
-            "  reject buildings / off-map",
-            "return set of pillar sites",
+        "code_lines": [
+            "text = (text or \"\").strip()",
+            "if not text:",
+            "  return set()",
+            "building_squares = street_buildings(grid)",
+            "for entry_text in text.split(\",\"):",
+            "  typed_row_number_text, typed_column_number_text =",
+            "    entry_text.split(\":\", 1)",
+            "  row_index = int(typed_row_number_text.strip()) - 1",
+            "  column_index = int(typed_column_number_text.strip())",
+            "    - 1",
+            "  if (row_index, column_index) in",
+            "    building_squares:",
+            "  pillar_sites.add((row_index, column_index))",
+            "return pillar_sites",
         ],
     },
     "trace_cover": {
         "title": "trace_cover(grid, pillars, camera_range)",
-        "pseudo_code_lines": [
-            "buildings/streets read from grid",
-            "costs = {site: mount_cost(site)}",
-            "base = cover_of(pillars)",
-            "L = street_lower_bound(...)",
-            "U = greedy_cover(...)",
-            "for k = L .. U:  # prove each k",
-            "  record_step(...): snapshot",
-            "  search_layouts([], base)",
+        "code_lines": [
+            "building_squares = street_buildings(grid)",
+            "street_squares = street_cells(grid)",
+            "coverage_by_camera_site = coverage_from_cache(",
+            "  street_squares, building_squares, camera_range)",
+            "for candidate_site in street_squares:",
+            "  cost_by_camera_site[candidate_site] = mount_cost(",
+            "    candidate_site, building_squares)",
+            "streets_already_covered_by_pillars = cover_of(pillars,",
+            "  coverage_by_camera_site)",
+            "for total_camera_count_limit in range(",
+            "  lower_camera_count_bound,",
+            "  greedy_camera_count_upper_bound + 1):",
+            "search_layouts([], set(",
+            "  streets_already_covered_by_pillars))",
         ],
     },
     "coverage_from_cache": {
         "title": "coverage_from_cache(...)",
-        "pseudo_code_lines": [
-            "for site in street_squares:",
-            "  coverage_from(site, range):",
-            "    within range and clear view",
-            "    segment touches building?",
+        "code_lines": [
+            "coverage_by_camera_site = {}",
+            "for camera_site in street_squares:",
+            "  coverage_by_camera_site[camera_site] =",
+            "    coverage_from(camera_site, camera_range,",
+            "      building_squares, street_squares)",
+            "return coverage_by_camera_site",
         ],
     },
     "mount_cost": {
         "title": "mount_cost(camera_site, buildings)",
-        "pseudo_code_lines": [
-            "for neighbour in 4 edge squares:",
-            "  building neighbour -> $1 wall",
-            "else -> $3 pole",
+        "code_lines": [
+            "camera_row, camera_column = camera_site",
+            "four_edge_neighbour_offsets = ((1, 0), (-1, 0),",
+            "  (0, 1), (0, -1))",
+            "for row_offset, column_offset in",
+            "  four_edge_neighbour_offsets:",
+            "  neighbour_square = (camera_row + row_offset,",
+            "    camera_column + column_offset)",
+            "  if neighbour_square in building_squares:",
+            "    return WALL_CAMERA_COST",
+            "return POLE_CAMERA_COST",
         ],
     },
     "search_layouts": {
         "title": "search_layouts(chosen, covered)",
-        "pseudo_code_lines": [
-            "if no blind: found; save best",
-            "slots left == 0: give up branch",
-            "prune: blind > slots x max-new",
-            "prune: cost bound > best cost",
-            "target = first blind street",
-            "for site in viewers:",
-            "  mount; search_layouts(+site, ...)",
-            "  unmount site; try next viewer",
+        "code_lines": [
+            "if not blind_streets_on_this_branch:",
+            "if max_new_streets_one_camera_could_add <= 0 or",
+            "  len(blind_streets_on_this_branch) > camera_slots_left",
+            "    * max_new_streets_one_camera_could_add:",
+            "if cost_spent_so_far_on_this_branch +",
+            "  camera_slots_left * WALL_CAMERA_COST >",
+            "    cheapest_cost_for_this_count:",
+            "first_blind_street = sorted(blind_streets_on_this_branch)[0]",
+            "candidate_cameras_that_can_watch_it = [candidate_site",
+            "  for candidate_site in sites_not_used_on_this_branch",
+            "  if first_blind_street in coverage_by_camera_site[",
+            "    candidate_site]]",
+            "candidate_cameras_that_can_watch_it.sort(key=viewer_sort_key)",
+            "for candidate_site in candidate_cameras_that_can_watch_it:",
+            "  chosen_camera_sites.append(candidate_site)",
+            "  tape_limit_reached = search_layouts(",
+            "    chosen_camera_sites, covered_streets_on_this_branch",
+            "    | coverage_by_camera_site[candidate_site])",
+            "  chosen_camera_sites.pop()",
         ],
     },
     "viewer_sort_key": {
         "title": "viewer_sort_key(site)",
-        "pseudo_code_lines": [
-            "key = (-new, cost, row, col)",
-            "sort viewers by key ascending",
+        "code_lines": [
+            "def viewer_sort_key(candidate_site):",
+            "  new_streets = len(",
+            "    coverage_by_camera_site[candidate_site]",
+            "    - covered_streets_on_this_branch)",
+            "  return (-new_streets,",
+            "    cost_by_camera_site[candidate_site],",
+            "    candidate_site[0], candidate_site[1])",
         ],
     },
 }
@@ -281,7 +322,7 @@ class CCTVStreetGUI:
         # ---- Middle: map on the left, function panel on the right ----
         middle_area_frame = ttk.Frame(main_window, padding=8)
         middle_area_frame.pack(fill="both", expand=True)
-        middle_area_frame.columnconfigure(0, weight=2)
+        middle_area_frame.columnconfigure(0, weight=1)
         middle_area_frame.columnconfigure(1, weight=3)
         middle_area_frame.rowconfigure(0, weight=1)
 
@@ -293,7 +334,7 @@ class CCTVStreetGUI:
         self.street_map_canvas.bind("<Configure>", lambda event: self._render())
         self._build_legend(map_area_frame)
 
-        # The function panel is ONE canvas: boxes, pseudo-code, highlight
+        # The function panel is ONE canvas: boxes, code, highlight
         # bands and arrows between boxes cannot be drawn with Labels.
         function_panel_frame = ttk.LabelFrame(middle_area_frame, text="Functions (live)", padding=8)
         function_panel_frame.grid(row=0, column=1, sticky="nsew")
@@ -382,13 +423,13 @@ class CCTVStreetGUI:
         legend.pack(fill="x")
         items = [(WALL_CAMERA_COLOUR, "W1 wall $1"), (POLE_CAMERA_COLOUR, "P3 pole $3"),
                  (PILLAR_CAMERA_COLOUR, "pillar"), (BUILDING_SQUARE_COLOUR, "building"),
-                 (WATCHED_STREET_COLOUR, "watched"), (BLIND_STREET_COLOUR, "blind_street_count")]
+                 (WATCHED_STREET_COLOUR, "watched"), (BLIND_STREET_COLOUR, "blind")]
         for colour, text in items:
             tk.Label(legend, bg=colour, width=2, relief="solid", borderwidth=1).pack(side="left", padx=(0, 3))
             ttk.Label(legend, text=text).pack(side="left", padx=(0, 8))
         ttk.Label(parent,
-                  text="circle = range R halo (cell tint is exact) · +N = new streets a viewer adds (green = winner) · yellow = blind target",
-                  foreground="#495057").pack(anchor="w")
+                  text="circle = range halo · +N = new streets added · yellow = blind target",
+                  wraplength=380, foreground="#495057").pack(anchor="w")
 
     # ----- loading a new problem -----
     def reload(self):
@@ -575,7 +616,7 @@ class CCTVStreetGUI:
         Everything comes from the current step dict, recorded by
         trace_cover() when the tape was built: "responsible_function_name" glows strongest
         (tone-coloured double outline - Canvas has no blur), "call_stack"
-        ancestors glow dim slate, "highlighted_pseudo_code_lines" get a yellow band, "active_call_arrow" is
+        ancestors glow dim slate, "highlighted_code_lines" get a yellow band, "active_call_arrow" is
         the one active arrow (with its argument label), and "recursion_depth"
         badges the recursive go box. Static arrows are always faintly
         visible as the call map; Load-only edges are arrow_is_dashed. Arrows
@@ -591,7 +632,6 @@ class CCTVStreetGUI:
         box_width_pixels = (width - 2 * outer_padding_pixels - gap_between_boxes_pixels * (grid_column_count - 1)) / grid_column_count
         box_height_pixels = (height - 2 * outer_padding_pixels - gap_between_boxes_pixels * (grid_row_count - 1)) / grid_row_count
         function_panel_font_size = max(8, min(10, int(box_width_pixels / 27)))
-        pseudo_code_line_spacing = max(15, int(function_panel_font_size * 1.55))
         canvas_background_colour = canvas.cget("bg")
 
         function_box_positions = {}
@@ -653,7 +693,7 @@ class CCTVStreetGUI:
                 pending_active_arrow_labels.append((active_label_centre_position[0], active_label_centre_position[1], active_call_arrow[2]))
 
         # --- boxes, glow, titles, highlighted_lines_set lines
-        highlighted_lines_set = set(step.get("highlighted_pseudo_code_lines") or [])
+        highlighted_lines_set = set(step.get("highlighted_code_lines") or [])
         highlighted_function_names = {function_name for function_name, _line in highlighted_lines_set}
         call_stack = step.get("call_stack") or []
         for function_name, (grid_row, grid_column) in sorted(FUNCTION_BOX_GRID_POSITIONS.items(), key=lambda position_item: position_item[1]):
@@ -684,12 +724,12 @@ class CCTVStreetGUI:
                 box_left_edge + 8, box_top_edge + 6, text=FUNCTION_BOXES[function_name]["title"], anchor="nw",
                 font=("TkFixedFont", function_panel_font_size, "bold"),
                 fill="#868e96" if text_should_be_dimmed else "#212529")
-            first_pseudo_code_line_top = box_top_edge + 6 + int(function_panel_font_size * 1.5) + 4
+            first_code_line_top = box_top_edge + 6 + int(function_panel_font_size * 1.5) + 4
             if is_setup_only_function:
                 canvas.create_text(
-                    box_left_edge + 8, first_pseudo_code_line_top, text="setup · Load only", anchor="nw",
+                    box_left_edge + 8, first_code_line_top, text="setup · Load only", anchor="nw",
                     font=("TkFixedFont", max(7, function_panel_font_size - 2)), fill="#868e96")
-                first_pseudo_code_line_top += int(function_panel_font_size * 1.3) + 2
+                first_code_line_top += int(function_panel_font_size * 1.3) + 2
             if function_name == "search_layouts" and step.get("recursion_depth") is not None and "search_layouts" in call_stack:
                 title_text_bounds = canvas.bbox(title_text_id)
                 if title_text_bounds:
@@ -697,41 +737,52 @@ class CCTVStreetGUI:
                         title_text_bounds[2] + 6, box_top_edge + 6, text=f"×{step['recursion_depth']}",
                         anchor="nw", font=("TkFixedFont", function_panel_font_size, "bold"),
                         fill=active_arrow_colour)
-            canvas.create_line(box_left_edge + 6, first_pseudo_code_line_top - 3, box_right_edge - 6, first_pseudo_code_line_top - 3,
+            canvas.create_line(box_left_edge + 6, first_code_line_top - 3, box_right_edge - 6, first_code_line_top - 3,
                                fill="#dee2e6", width=1)
+            # Real code lines can be long and a box can hold many of them,
+            # so shrink this box's font and line spacing just enough to fit.
+            box_code_lines = FUNCTION_BOXES[function_name]["code_lines"]
+            longest_line_length = max((len(line_text) for line_text in box_code_lines), default=1)
+            box_code_font_size = max(6, min(function_panel_font_size, int((box_width_pixels - 30) / (longest_line_length * 0.62))))
+            box_code_line_spacing = max(9, int(box_code_font_size * 1.55))
+            available_code_height = int(box_bottom_edge - first_code_line_top - 4)
+            if box_code_lines and len(box_code_lines) * box_code_line_spacing > available_code_height:
+                box_code_line_spacing = max(6, available_code_height // len(box_code_lines))
+                if box_code_line_spacing < box_code_font_size + 2:
+                    box_code_font_size = max(6, box_code_line_spacing - 2)
             # Leading spaces are the block indent (2 spaces per level: under
             # a for/if header, dedented at else/return). Shift the text right
             # by that indent and draw a faint vertical guide per level, so
             # the scope of each block (incl. doubly-nested lines) is visible.
-            indent_pixels_per_space = function_panel_font_size * 0.62
-            for pseudo_code_line_number, pseudo_code_line_text in enumerate(FUNCTION_BOXES[function_name]["pseudo_code_lines"], start=1):
-                current_pseudo_code_line_top = first_pseudo_code_line_top + (pseudo_code_line_number - 1) * pseudo_code_line_spacing
-                if (function_name, pseudo_code_line_number) in highlighted_lines_set:
-                    canvas.create_rectangle(box_left_edge + 4, current_pseudo_code_line_top - 2, box_right_edge - 4,
-                                            current_pseudo_code_line_top + pseudo_code_line_spacing - 4,
+            indent_pixels_per_space = box_code_font_size * 0.62
+            for code_line_number, code_line_text in enumerate(box_code_lines, start=1):
+                current_code_line_top = first_code_line_top + (code_line_number - 1) * box_code_line_spacing
+                if (function_name, code_line_number) in highlighted_lines_set:
+                    canvas.create_rectangle(box_left_edge + 4, current_code_line_top - 2, box_right_edge - 4,
+                                            current_code_line_top + box_code_line_spacing - 2,
                                             fill=HIGHLIGHTED_LINE_COLOUR, outline="")
-                leading_space_count = len(pseudo_code_line_text) - len(pseudo_code_line_text.lstrip(" "))
+                leading_space_count = len(code_line_text) - len(code_line_text.lstrip(" "))
                 indent_level_count = leading_space_count // 2
                 for indent_level in range(1, indent_level_count + 1):
                     indent_guide_x = box_left_edge + 22 + indent_level * 2 * indent_pixels_per_space - 3
-                    canvas.create_line(indent_guide_x, current_pseudo_code_line_top - 2,
-                                       indent_guide_x, current_pseudo_code_line_top + pseudo_code_line_spacing - 2,
+                    canvas.create_line(indent_guide_x, current_code_line_top - 2,
+                                       indent_guide_x, current_code_line_top + box_code_line_spacing - 2,
                                        fill="#ced4da", width=1)
-                canvas.create_text(box_left_edge + 8, current_pseudo_code_line_top, text=str(pseudo_code_line_number), anchor="nw",
-                                   font=("TkFixedFont", max(7, function_panel_font_size - 1)),
+                canvas.create_text(box_left_edge + 8, current_code_line_top, text=str(code_line_number), anchor="nw",
+                                   font=("TkFixedFont", max(6, box_code_font_size - 1)),
                                    fill="#868e96")
-                canvas.create_text(box_left_edge + 22 + leading_space_count * indent_pixels_per_space, current_pseudo_code_line_top, text=pseudo_code_line_text.lstrip(" "), anchor="nw",
-                                   font=("TkFixedFont", function_panel_font_size),
+                canvas.create_text(box_left_edge + 22 + leading_space_count * indent_pixels_per_space, current_code_line_top, text=code_line_text.lstrip(" "), anchor="nw",
+                                   font=("TkFixedFont", box_code_font_size),
                                    fill=box_text_colour)
 
         # --- active arrow label last, so it stays readable on top
-        for active_label_centre_x, current_pseudo_code_line_top, active_label_text in pending_active_arrow_labels:
+        for active_label_centre_x, current_code_line_top, active_label_text in pending_active_arrow_labels:
             active_label_background_width = len(active_label_text) * function_panel_font_size * 0.62 + 10
             active_label_background_height = function_panel_font_size + 9
-            canvas.create_rectangle(active_label_centre_x - active_label_background_width / 2, current_pseudo_code_line_top - active_label_background_height / 2,
-                                    active_label_centre_x + active_label_background_width / 2, current_pseudo_code_line_top + active_label_background_height / 2,
+            canvas.create_rectangle(active_label_centre_x - active_label_background_width / 2, current_code_line_top - active_label_background_height / 2,
+                                    active_label_centre_x + active_label_background_width / 2, current_code_line_top + active_label_background_height / 2,
                                     fill=canvas_background_colour, outline="")
-            canvas.create_text(active_label_centre_x, current_pseudo_code_line_top, text=active_label_text, anchor="center",
+            canvas.create_text(active_label_centre_x, current_code_line_top, text=active_label_text, anchor="center",
                                font=("TkFixedFont", max(8, function_panel_font_size - 1), "bold"),
                                fill=active_arrow_colour)
 
@@ -845,7 +896,7 @@ class CCTVStreetGUI:
         # line numbers, e.g. "search_layouts() > 7 - ..." (secondary highlighted
         # lines in other functions are shown in their boxes, not here).
         function_name = step.get("responsible_function_name")
-        line_numbers_for_active_function = [str(line_number) for line_function_name, line_number in step.get("highlighted_pseudo_code_lines", []) if line_function_name == function_name]
+        line_numbers_for_active_function = [str(line_number) for line_function_name, line_number in step.get("highlighted_code_lines", []) if line_function_name == function_name]
         if function_name and line_numbers_for_active_function:
             explanation_text_to_show = f"{FUNCTION_DISPLAY_NAMES.get(function_name, function_name)} › {', '.join(line_numbers_for_active_function)} — {step['why']}"
         else:

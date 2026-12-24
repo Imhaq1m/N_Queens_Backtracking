@@ -82,11 +82,12 @@ DEMO_MAP = (
 )
 
 
-# NOTE: the pseudo-code shown in the GUI now lives with the GUI, in
-# cctv_gui.py (FUNCTIONS: one box per function, lines numbered locally
-# per box). Trace steps record which box/line is responsible as
-# ("responsible_function_name", "highlighted_pseudo_code_lines") pairs - see trace_cover() below. There is no longer
-# a shared COVER_LINES list to keep in sync.
+# NOTE: the real code lines shown in the GUI live with the GUI, in
+# cctv_gui.py (FUNCTION_BOXES: one box per function, copied lines numbered
+# locally per box, long lines wrapped). Trace steps record which box/line
+# is responsible as ("responsible_function_name", "highlighted_code_lines")
+# pairs: see trace_cover() below. If the search code here changes, copy
+# the changed lines into cctv_gui.py as well.
 
 
 # ----------------------------------------------------------------------------
@@ -506,14 +507,14 @@ def find_min_cover(grid=DEMO_MAP, pillars=frozenset(), camera_range=2):
 # Next / Undo / Continue buttons.
 #
 # Step dict keys: label, why, responsible_function_name,
-# highlighted_pseudo_code_lines, call_stack, active_call_arrow,
+# highlighted_code_lines, call_stack, active_call_arrow,
 # recursion_depth, camera_sites_on_map, highlighted_cell, step_tone,
 # search_branches_entered, blind_street_count,
 # camera_count_limit_being_tried, cost_of_cameras_on_map,
 # complete_layouts_found_so_far, best_complete_layout_cost_so_far,
 # ranked_candidate_cameras, blind_street_being_covered.
 #   responsible_function_name  function responsible for this step (its GUI box glows)
-#   highlighted_pseudo_code_lines  [(function_name, local_line), ...] lines to highlight yellow
+#   highlighted_code_lines  [(function_name, local_line), ...] lines to highlight yellow
 #            (may name a secondary function, e.g. mount_cost on a mount step)
 #   call_stack    call stack root->active; call_stack[-1] == responsible function (dim glow in GUI)
 #   active_call_arrow  (sender, receiver, arg_label) active call arrow, or None
@@ -560,12 +561,12 @@ def trace_cover(grid=DEMO_MAP, pillars=frozenset(), camera_range=2, show_pruned_
     best_complete_layout_found_so_far = None
     best_complete_layout_cost_found_so_far = math.inf
 
-    def record_step(label, why, responsible_function_name, highlighted_pseudo_code_lines, call_stack, camera_sites_on_map, active_call_arrow=None, recursion_depth=None,
+    def record_step(label, why, responsible_function_name, highlighted_code_lines, call_stack, camera_sites_on_map, active_call_arrow=None, recursion_depth=None,
             highlighted_cell=None, step_tone=None, camera_count_limit_being_tried=None, ranked_candidate_cameras=None, first_blind_street=None, variable_values=None):
         """Append one step. Blind count and cost are computed from `camera_sites_on_map`.
 
-        responsible_function_name/highlighted_pseudo_code_lines/call_stack/active_call_arrow/recursion_depth freeze the call situation at this
-        event (which function box glows, which highlighted_pseudo_code_lines highlight, which
+        responsible_function_name/highlighted_code_lines/call_stack/active_call_arrow/recursion_depth freeze the call situation at this
+        event (which function box glows, which highlighted_code_lines highlight, which
         arrow is active, recursion recursion_depth), so the GUI draws it all from
         the tape and Undo is just showing an earlier step.
         """
@@ -587,7 +588,7 @@ def trace_cover(grid=DEMO_MAP, pillars=frozenset(), camera_range=2, show_pruned_
             "label": label,
             "why": why,
             "responsible_function_name": responsible_function_name,
-            "highlighted_pseudo_code_lines": highlighted_pseudo_code_lines,
+            "highlighted_code_lines": highlighted_code_lines,
             "call_stack": call_stack,
             "active_call_arrow": active_call_arrow,
             "recursion_depth": recursion_depth,
@@ -610,7 +611,7 @@ def trace_cover(grid=DEMO_MAP, pillars=frozenset(), camera_range=2, show_pruned_
         f"{len(building_squares)} walls, range R={camera_range}",
         "Nothing mounted yet (pillars already bolted in). trace_cover starts, "
         "search_branches_entered += 1. Green = watched, red = still blind; W1 = $1 wall unit, P3 = $3 pole.",
-        "trace_cover", [("trace_cover", 1), ("trace_cover", 3)],
+        "trace_cover", [("trace_cover", 1), ("trace_cover", 8), ("trace_cover", 9)],
         ["trace_cover"], sorted(pillars))
 
     # Same bounds as find_min_cover(): the answer is between lower and upper.
@@ -637,7 +638,7 @@ def trace_cover(grid=DEMO_MAP, pillars=frozenset(), camera_range=2, show_pruned_
             f"Iterative deepening: prove k={total_camera_count_limit} impossible before trying larger. "
             f"Lower bound L={lower_camera_count_bound}, greedy upper U={greedy_camera_count_upper_bound}.",
             "trace_cover",
-            [("trace_cover", 4), ("trace_cover", 5), ("trace_cover", 6)],
+            [("trace_cover", 10), ("trace_cover", 11), ("trace_cover", 12)],
             ["trace_cover"], sorted(pillars),
             active_call_arrow=("trace_cover", "search_layouts", "[], base"), camera_count_limit_being_tried=total_camera_count_limit,
             variable_values={"lower_camera_count_bound": lower_camera_count_bound,
@@ -741,7 +742,7 @@ def trace_cover(grid=DEMO_MAP, pillars=frozenset(), camera_range=2, show_pruned_
                     record_step(f"k={total_camera_count_limit}: prune -- {len(blind_streets_on_this_branch)} blind > {camera_slots_left} slots x max-new {max_new_streets_one_camera_could_add}",
                         "'cameras used == k' logic: even if every remaining camera adds "
                         "max-new streets, the blind streets cannot all be watched. Give up this branch.",
-                        "search_layouts", [("search_layouts", 3)], ["trace_cover", "search_layouts"],
+                        "search_layouts", [("search_layouts", 2), ("search_layouts", 3), ("search_layouts", 4)], ["trace_cover", "search_layouts"],
                         sorted(set(chosen_camera_sites) | pillars),
                         recursion_depth=len(chosen_camera_sites) + 1, step_tone="blocked", camera_count_limit_being_tried=total_camera_count_limit,
                         variable_values=frame_watch(camera_slots_left=camera_slots_left,
@@ -755,7 +756,7 @@ def trace_cover(grid=DEMO_MAP, pillars=frozenset(), camera_range=2, show_pruned_
                     record_step(f"k={total_camera_count_limit}: prune -- too expensive (${cost_spent_so_far_on_this_branch} + slots x $1 >= best ${cheapest_cost_for_this_count})",
                         "Cost bound: cheapest possible finish cannot beat the best layout "
                         "at this k. Skip this bay.",
-                        "search_layouts", [("search_layouts", 4)], ["trace_cover", "search_layouts"],
+                        "search_layouts", [("search_layouts", 5), ("search_layouts", 6), ("search_layouts", 7)], ["trace_cover", "search_layouts"],
                         sorted(set(chosen_camera_sites) | pillars),
                         recursion_depth=len(chosen_camera_sites) + 1, step_tone="blocked", camera_count_limit_being_tried=total_camera_count_limit,
                         variable_values=frame_watch(camera_slots_left=camera_slots_left,
@@ -798,8 +799,10 @@ def trace_cover(grid=DEMO_MAP, pillars=frozenset(), camera_range=2, show_pruned_
                     f"Best-first mounts row {best_candidate_site[0] + 1} col {best_candidate_site[1] + 1} first, but the loop "
                     f"still tries every viewer below.",
                     "viewer_sort_key",
-                    [("search_layouts", 5), ("search_layouts", 6),
-                     ("viewer_sort_key", 1), ("viewer_sort_key", 2)],
+                    [("search_layouts", 8), ("search_layouts", 9),
+                     ("search_layouts", 13),
+                     ("viewer_sort_key", 2), ("viewer_sort_key", 3),
+                     ("viewer_sort_key", 4), ("viewer_sort_key", 5), ("viewer_sort_key", 6), ("viewer_sort_key", 7)],
                     ["trace_cover", "search_layouts", "viewer_sort_key"],
                     sorted(set(chosen_camera_sites) | pillars),
                     active_call_arrow=("search_layouts", "viewer_sort_key", "site"),
@@ -818,16 +821,16 @@ def trace_cover(grid=DEMO_MAP, pillars=frozenset(), camera_range=2, show_pruned_
                 complete_camera_layout = sorted(set(chosen_camera_sites) | pillars)
                 if cost_by_camera_site[candidate_site] == WALL_CAMERA_COST:
                     camera_type_text = "wall $1"
-                    mount_cost_line_to_highlight = ("mount_cost", 2)
+                    mount_cost_lines_to_highlight = [("mount_cost", 8), ("mount_cost", 9)]
                 else:
                     camera_type_text = "pole $3"
-                    mount_cost_line_to_highlight = ("mount_cost", 3)
+                    mount_cost_lines_to_highlight = [("mount_cost", 10)]
                 record_step(f"mount {camera_type_text} at row {candidate_site[0] + 1} col {candidate_site[1] + 1}",
                     f"First blind street is row {first_blind_street[0] + 1} col {first_blind_street[1] + 1}. "
                     f"Site row {candidate_site[0] + 1} col {candidate_site[1] + 1} sees it ({camera_type_text}); mark its disc "
                     f"until walls/range, then cover with one fewer slot left.",
                     "search_layouts",
-                    [("search_layouts", 5), ("search_layouts", 6), mount_cost_line_to_highlight, ("search_layouts", 7)],
+                    [("search_layouts", 14), ("search_layouts", 15), *mount_cost_lines_to_highlight],
                     ["trace_cover", "search_layouts"], complete_camera_layout,
                     active_call_arrow=("search_layouts", "search_layouts", "chosen+site"),
                     recursion_depth=len(chosen_camera_sites), highlighted_cell=candidate_site, step_tone="valid", camera_count_limit_being_tried=total_camera_count_limit,
@@ -849,7 +852,7 @@ def trace_cover(grid=DEMO_MAP, pillars=frozenset(), camera_range=2, show_pruned_
                 record_step(f"unmount row {candidate_site[0] + 1} col {candidate_site[1] + 1}; try next",
                     "Nothing below worked (or all of it explored), so unmount and "
                     "unmark the disc; the loop tries the next viewer.",
-                    "search_layouts", [("search_layouts", 8)], ["trace_cover", "search_layouts"],
+                    "search_layouts", [("search_layouts", 19)], ["trace_cover", "search_layouts"],
                     sorted(set(chosen_camera_sites) | pillars),
                     recursion_depth=len(chosen_camera_sites) + 1, highlighted_cell=candidate_site, step_tone="undo", camera_count_limit_being_tried=total_camera_count_limit,
                     variable_values=frame_watch(camera_slots_left=camera_slots_left,
@@ -877,7 +880,7 @@ def trace_cover(grid=DEMO_MAP, pillars=frozenset(), camera_range=2, show_pruned_
             record_step(f"k={total_camera_count_limit} feasible: cheapest within k costs ${cheapest_cost_for_this_count}",
                 f"All smaller k exhausted, so k={total_camera_count_limit} is the minimum count; cheapest "
                 f"mix at this k costs ${cheapest_cost_for_this_count}. Larger k cannot win on count.",
-                "trace_cover", [("trace_cover", 6)], ["trace_cover"],
+                "trace_cover", [("trace_cover", 10), ("trace_cover", 11), ("trace_cover", 12)], ["trace_cover"],
                 sorted(set(cheapest_layout_for_this_count) | pillars), step_tone="solution", camera_count_limit_being_tried=total_camera_count_limit,
                 variable_values={"lower_camera_count_bound": lower_camera_count_bound,
                                  "greedy_camera_count_upper_bound": greedy_camera_count_upper_bound,
@@ -890,7 +893,7 @@ def trace_cover(grid=DEMO_MAP, pillars=frozenset(), camera_range=2, show_pruned_
             record_step(f"k={total_camera_count_limit} impossible ({branches_for_this_count} branches)",
                 f"Every branch hit 'cameras used == k with blind left'. k={total_camera_count_limit} "
                 f"proven impossible -- try k+1.",
-                "trace_cover", [("trace_cover", 6)], ["trace_cover"],
+                "trace_cover", [("trace_cover", 10), ("trace_cover", 11), ("trace_cover", 12)], ["trace_cover"],
                 sorted(pillars), step_tone="blocked", camera_count_limit_being_tried=total_camera_count_limit,
                 variable_values={"lower_camera_count_bound": lower_camera_count_bound,
                                  "greedy_camera_count_upper_bound": greedy_camera_count_upper_bound,
@@ -904,7 +907,7 @@ def trace_cover(grid=DEMO_MAP, pillars=frozenset(), camera_range=2, show_pruned_
         record_step(f"all streets watched with {summary_info['minimum_camera_count']}: save best (cost ${summary_info['cheapest_layout_cost_dollars']})",
             "Optimal count proven (all smaller k exhausted) and cheapest mix saved. "
             "Install this layout.",
-            "trace_cover", [("trace_cover", 6)], ["trace_cover"],
+            "trace_cover", [("trace_cover", 10), ("trace_cover", 11), ("trace_cover", 12)], ["trace_cover"],
             summary_info["cheapest_layout_camera_sites"], step_tone="solution", camera_count_limit_being_tried=summary_info["minimum_camera_count"],
             variable_values={"lower_camera_count_bound": lower_camera_count_bound,
                              "greedy_camera_count_upper_bound": greedy_camera_count_upper_bound,

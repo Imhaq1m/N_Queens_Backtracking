@@ -6,12 +6,12 @@ What you see
 ------------
 Left side:  the chessboard (canvas). Blue Q = a queen the search placed,
             orange F = a fixed queen, pink square = attacked.
-Right side: one box per function that produced the steps, each with
-            short pseudo-code. Lines inside a for/if block are indented
+Right side: one box per function that produced the steps, each showing
+            real code from that function. Lines inside a for/if block are indented
             (2 spaces per level; else/return dedents), so block scope is visible.
             The box responsible for the current step
             glows (same colour as the board square outline), the exact
-            pseudo-code line is highlighted yellow, and arrows show
+            code line is highlighted yellow, and arrows show
             which function called which, with argument labels.
 Variables:  a live watch panel freezes each variable's current value at
             the highlighted line (— = not assigned yet in this frame);
@@ -42,11 +42,14 @@ from solver import NQueensSolver
 # The six functions that actually produce the steps, as boxes on the
 # right. These are NOT all of solver.py: solve_all/trace/format_board
 # never run in this GUI (build_steps/search_from_row below do the searching here).
-# Lines are short pseudo-code (kept <= 36 chars including indent so boxes
-# stay readable), locally numbered from 1 inside each box. Leading spaces
-# are the block indent (2 spaces per level): a line under a for/if header
-# is indented, an else/return line dedents. Each step records which
-# function was responsible ("responsible_function_name"), which lines to highlight ("highlighted_pseudo_code_lines",
+# Lines are real code copied from the functions named in each title
+# (parse_fixed and find_attacker from this file, __init__ and
+# _fixed_conflict from solver.py, build_steps and search_from_row from
+# this file). Only the lines that matter for the search are shown, long
+# lines are wrapped onto a continuation row, and the indent is compressed
+# to 2 spaces per level so the code fits the boxes. Lines are locally
+# numbered from 1 inside each box. Each step records which
+# function was responsible ("responsible_function_name"), which lines to highlight ("highlighted_code_lines",
 # as (function_name, local_number) pairs), the call stack ("call_stack"), the active
 # call arrow ("active_call_arrow") and the recursion depth ("recursion_depth").
 # Each step also freezes the variables in scope at that line into
@@ -55,63 +58,100 @@ from solver import NQueensSolver
 FUNCTION_BOXES = {
     "parse_fixed": {
         "title": "parse_fixed(text, board_size)",
-        "pseudo_code_lines": [
-            "if text empty: return {}",
-            "for entry in split(','):",
-            "  convert 1-based to 0-based",
-            "  reject bad / off-board / dup",
-            "return {row: col}",
+        "code_lines": [
+            "text = (text or \"\").strip()",
+            "if not text:",
+            "  return {}",
+            "fixed_queens_by_row = {}",
+            "for entry_text in text.split(\",\"):",
+            "  entry_text = entry_text.strip()",
+            "  typed_row_number_text,",
+            "  typed_column_number_text =",
+            "    entry_text.split(\":\", 1)",
+            "  row_index = int(typed_row_number_text.strip())",
+            "    - 1",
+            "  column_index = int(typed_column_number_text.strip())",
+            "    - 1",
+            "  fixed_queens_by_row[row_index] = column_index",
+            "return fixed_queens_by_row",
         ],
     },
     "__init__": {
         "title": "NQueensSolver(board_size, fixed)",
-        "pseudo_code_lines": [
-            "if board_size < 1: raise",
-            "for row, col in fixed:",
-            "  reject off-board / dup row",
-            "  store fixed_queens_by_row",
-            "clear node count + solutions",
+        "code_lines": [
+            "if board_size < 1:",
+            "  raise ValueError(\"N must be >= 1\")",
+            "self.board_size = board_size",
+            "self.fixed_queens_by_row = {}",
+            "for row_index, column_index in",
+            "  fixed_queen_pairs:",
+            "  if not (0 <= row_index < board_size",
+            "    and 0 <= column_index < board_size):",
+            "  self.fixed_queens_by_row[row_index] =",
+            "    column_index",
+            "self.search_node_count = 0",
+            "self.solutions = []",
         ],
     },
     "_fixed_conflict": {
         "title": "_fixed_conflict()",
-        "pseudo_code_lines": [
-            "track cols + diag keys (r-c, r+c)",
-            "for each fixed (row, column):",
-            "  reused col/diag -> clash",
-            "  return True if any clash",
+        "code_lines": [
+            "for row, column in",
+            "  self.fixed_queens_by_row.items():",
+            "  if (column in used_columns",
+            "    or (row - column) in used_down_diagonals",
+            "    or (row + column) in used_up_diagonals):",
+            "    return True",
+            "  used_columns.add(column)",
+            "  used_down_diagonals.add(row - column)",
+            "  used_up_diagonals.add(row + column)",
             "return False",
         ],
     },
     "build_steps": {
         "title": "build_steps(board_size, fixed)",
-        "pseudo_code_lines": [
-            "solver = NQueensSolver(...)",
-            "if _fixed_conflict(): no search",
-            "for row, col in fixed:",
-            "  board[row] = col; record start",
+        "code_lines": [
+            "solver = NQueensSolver(board_size,",
+            "  fixed)",
+            "if solver._fixed_conflict():",
+            "board = [-1] * board_size",
+            "for row, column in fixed.items():",
+            "  board[row] = column",
             "search_from_row(0)",
         ],
     },
     "search_from_row": {
         "title": "search_from_row(row)",
-        "pseudo_code_lines": [
-            "if row == board_size: save solution",
-            "if row in fixed: keep F, go deeper",
-            "for column in 0 .. board_size-1:",
-            "  attacker = find_attacker(...)",
-            "  if attacker: skip; continue",
-            "  place queen; search next row",
-            "  remove queen (backtrack)",
+        "code_lines": [
+            "if row == board_size:",
+            "if row in fixed:",
+            "  column = fixed[row]",
+            "  return search_from_row(row + 1)",
+            "for column in range(board_size):",
+            "  attacker = find_attacker(board, row, column)",
+            "  if attacker:",
+            "    continue",
+            "  board[row] = column",
+            "  tape_limit_reached = search_from_row(row + 1)",
+            "  board[row] = -1",
         ],
     },
     "find_attacker": {
         "title": "find_attacker(board, row, column)",
-        "pseudo_code_lines": [
-            "for each queen already placed:",
-            "  same column -> return column",
-            "  gaps equal -> return 'diagonal'",
-            "return attacker or None",
+        "code_lines": [
+            "for attacker_row, attacker_column in",
+            "  enumerate(board):",
+            "  if attacker_row == row or",
+            "    attacker_column < 0:",
+            "    continue",
+            "  if attacker_column == column:",
+            "    return (attacker_row, attacker_column,",
+            "      \"column\")",
+            "  if abs(row - attacker_row) ==",
+            "      abs(column - attacker_column):",
+            "    return (attacker_row, attacker_column,",
+            "      \"diagonal\")",
+            "return None",
         ],
     },
 }
@@ -244,7 +284,7 @@ def build_steps(board_size, fixed, show_skipped_squares=True, maximum_steps_to_r
     the search:
       label, why   short title + plain-English explanation
       responsible_function_name           function responsible for this step (box that glows)
-      highlighted_pseudo_code_lines        [(responsible_function_name, local_line), ...] pseudo-code highlighted_pseudo_code_lines to highlight
+      highlighted_code_lines        [(responsible_function_name, local_line), ...] code highlighted_code_lines to highlight
       call_stack        call call_stack main_window->active; call_stack[-1] == responsible_function_name (dim glow)
       active_call_arrow         (sender, receiver, arg_label) active arrow, or None
       recursion_depth        live search_from_row() frames incl. current, or None when search_from_row not active
@@ -288,7 +328,7 @@ def build_steps(board_size, fixed, show_skipped_squares=True, maximum_steps_to_r
             "why": "Nothing placed yet. search_from_row(row 1) starts, row_searches_entered += 1. "
                    "Blue Q = queen, orange F = fixed queen.",
             "responsible_function_name": "build_steps",
-            "highlighted_pseudo_code_lines": [("build_steps", 1), ("build_steps", 2)],
+            "highlighted_code_lines": [("build_steps", 1), ("build_steps", 2), ("build_steps", 3)],
             "call_stack": ["build_steps"], "active_call_arrow": None, "recursion_depth": None,
             "board_snapshot": board,
             "highlighted_cell": None, "step_tone": None, "attack_link": None,
@@ -300,7 +340,7 @@ def build_steps(board_size, fixed, show_skipped_squares=True, maximum_steps_to_r
             "why": "Pre-check fails: two F share a column/diagonal "
                    "(the same attack idea search_from_row() checks). Board frozen, search never starts.",
             "responsible_function_name": "_fixed_conflict",
-            "highlighted_pseudo_code_lines": [("_fixed_conflict", 3), ("_fixed_conflict", 4)],
+            "highlighted_code_lines": [("_fixed_conflict", 3), ("_fixed_conflict", 4), ("_fixed_conflict", 5), ("_fixed_conflict", 6)],
             "call_stack": ["build_steps", "_fixed_conflict"],
             "active_call_arrow": ("build_steps", "_fixed_conflict", "()"), "recursion_depth": None,
             "board_snapshot": board,
@@ -322,15 +362,15 @@ def build_steps(board_size, fixed, show_skipped_squares=True, maximum_steps_to_r
     skipped_squares_count = 0  # how many attacked squares it has skipped
     solutions_found = 0
 
-    def record_step(label, why, responsible_function_name, highlighted_pseudo_code_lines, call_stack, active_call_arrow=None, recursion_depth=None,
+    def record_step(label, why, responsible_function_name, highlighted_code_lines, call_stack, active_call_arrow=None, recursion_depth=None,
             highlighted_cell=None, step_tone=None, attack_link=None, board_to_snapshot=None, variable_values=None):
         """Append one step, freezing board + counters + call state into it.
 
-        responsible_function_name/highlighted_pseudo_code_lines/call_stack/active_call_arrow/recursion_depth describe the call situation at this
+        responsible_function_name/highlighted_code_lines/call_stack/active_call_arrow/recursion_depth describe the call situation at this
         event, so the GUI can glow the right box, highlight the right
-        pseudo-code line(s), light the active arrow, and show recursion_depth -
+        code line(s), light the active arrow, and show recursion_depth -
         all recorded now, so Undo just redraws an earlier step.
-        Invariant: call_stack[-1] == responsible_function_name ("highlighted_pseudo_code_lines" may also name a secondary
+        Invariant: call_stack[-1] == responsible_function_name ("highlighted_code_lines" may also name a secondary
         function whose line is highlighted, e.g. find_attacker just
         returned None on a "place" step).
         """
@@ -350,7 +390,7 @@ def build_steps(board_size, fixed, show_skipped_squares=True, maximum_steps_to_r
             "label": label,
             "why": why,
             "responsible_function_name": responsible_function_name,
-            "highlighted_pseudo_code_lines": highlighted_pseudo_code_lines,
+            "highlighted_code_lines": highlighted_code_lines,
             "call_stack": call_stack,
             "active_call_arrow": active_call_arrow,
             "recursion_depth": recursion_depth,
@@ -367,7 +407,7 @@ def build_steps(board_size, fixed, show_skipped_squares=True, maximum_steps_to_r
     record_step("start: empty board, enter row 1",
         "Nothing placed yet. search_from_row(row 1) starts, row_searches_entered += 1. "
         "Blue Q = queen, orange F = fixed queen; pink = attacked.",
-        "build_steps", [("build_steps", 1), ("build_steps", 5)],
+        "build_steps", [("build_steps", 1), ("build_steps", 2), ("build_steps", 7)],
         ["build_steps"], active_call_arrow=("build_steps", "search_from_row", "row=0"),
         variable_values={"row": 0})
 
@@ -401,7 +441,7 @@ def build_steps(board_size, fixed, show_skipped_squares=True, maximum_steps_to_r
             record_step(f"fixed row {row + 1}: keep F at col {column + 1}",
                 "'fixed queen' line hits: F stays, nothing new blocked, "
                 f"search_from_row(row {row + 2}) next.",
-                "search_from_row", [("search_from_row", 2)], ["build_steps", "search_from_row"],
+                "search_from_row", [("search_from_row", 2), ("search_from_row", 3), ("search_from_row", 4)], ["build_steps", "search_from_row"],
                 active_call_arrow=("search_from_row", "search_from_row", "row+1"), recursion_depth=row + 1,
                 highlighted_cell=(row, column), step_tone="valid",
                 variable_values={"row": row, "column": column})
@@ -418,16 +458,17 @@ def build_steps(board_size, fixed, show_skipped_squares=True, maximum_steps_to_r
                     attacker_row, attacker_column, kind = attacker
                     if kind == "column":
                         attack_text = "same column"
+                        find_attacker_lines = [("find_attacker", 6), ("find_attacker", 7), ("find_attacker", 8)]
                     else:
                         attack_text = "diagonal"
+                        find_attacker_lines = [("find_attacker", 9), ("find_attacker", 10), ("find_attacker", 11), ("find_attacker", 12)]
                     record_step(f"skip row {row + 1} col {column + 1}: attacked ({kind})",
                         f"A queen here would be attacked by row {attacker_row + 1}/col {attacker_column + 1} "
                         f"({attack_text}). "
                         "The red line shows the clash -> try the next column.",
                         "find_attacker",
-                        [("search_from_row", 4),
-                         ("find_attacker", 2 if kind == "column" else 3),
-                         ("search_from_row", 5)],
+                        [("search_from_row", 6), *find_attacker_lines,
+                         ("search_from_row", 7), ("search_from_row", 8)],
                         ["build_steps", "search_from_row", "find_attacker"],
                         active_call_arrow=("search_from_row", "find_attacker", "board, row, col"),
                         recursion_depth=row + 1, highlighted_cell=(row, column), step_tone="blocked",
@@ -443,7 +484,7 @@ def build_steps(board_size, fixed, show_skipped_squares=True, maximum_steps_to_r
                 f"Column {column + 1} is safe: 'put queen here' draws Q and its column "
                 f"and diagonals turn pink; then search_from_row(row {row + 2}) goes one step deeper.",
                 "search_from_row",
-                [("search_from_row", 3), ("find_attacker", 4), ("search_from_row", 6)],
+                [("search_from_row", 9), ("search_from_row", 10), ("find_attacker", 13)],
                 ["build_steps", "search_from_row"],
                 active_call_arrow=("search_from_row", "search_from_row", "row+1"), recursion_depth=row + 1,
                 highlighted_cell=(row, column), step_tone="valid",
@@ -458,7 +499,7 @@ def build_steps(board_size, fixed, show_skipped_squares=True, maximum_steps_to_r
                 "Nothing below worked (or all of it was explored), so 'take queen "
                 "away' erases this Q and unblocks its column; "
                 "the loop tries the next column.",
-                "search_from_row", [("search_from_row", 7)], ["build_steps", "search_from_row"],
+                "search_from_row", [("search_from_row", 11)], ["build_steps", "search_from_row"],
                 recursion_depth=row + 1, highlighted_cell=(row, column), step_tone="undo",
                 variable_values={"row": row, "column": column, "attacker": None})
             if tape_limit_reached or len(recorded_steps) >= maximum_steps_to_record:
@@ -541,7 +582,7 @@ class NQueensGUI:
         self.board_canvas.bind("<Configure>", lambda event: self._render())
         self._build_legend(board_area_frame)
 
-        # The function panel is ONE canvas: boxes, pseudo-code, highlight
+        # The function panel is ONE canvas: boxes, code, highlight
         # bands and arrows between boxes cannot be drawn with Labels.
         function_panel_frame = ttk.LabelFrame(middle_area_frame, text="Functions (live)", padding=8)
         function_panel_frame.grid(row=0, column=1, sticky="nsew")
@@ -750,7 +791,7 @@ class NQueensGUI:
         Everything comes from the current step dict, recorded when the
         tape was built: "responsible_function_name" glows strongest (tone-coloured double
         outline - Canvas has no blur), "call_stack" ancestors glow dim slate,
-        "highlighted_pseudo_code_lines" get a yellow band, "active_call_arrow" is the one active arrow (with
+        "highlighted_code_lines" get a yellow band, "active_call_arrow" is the one active arrow (with
         its argument label), and "recursion_depth" badges the recursive go box.
         Static arrows are always faintly visible as the call map;
         Load-only edges are arrow_is_dashed. Arrows route through the corridors
@@ -765,7 +806,6 @@ class NQueensGUI:
         box_width_pixels = (width - 2 * outer_padding_pixels - gap_between_boxes_pixels * (grid_column_count - 1)) / grid_column_count
         box_height_pixels = (height - 2 * outer_padding_pixels - gap_between_boxes_pixels * (grid_row_count - 1)) / grid_row_count
         function_panel_font_size = max(8, min(10, int(box_width_pixels / 27)))
-        pseudo_code_line_spacing = max(15, int(function_panel_font_size * 1.55))
         canvas_background_colour = canvas.cget("bg")
 
         function_box_positions = {}
@@ -827,7 +867,7 @@ class NQueensGUI:
                 pending_active_arrow_labels.append((active_label_centre_position[0], active_label_centre_position[1], active_call_arrow[2]))
 
         # --- boxes, glow, titles, highlighted_lines_set lines
-        highlighted_lines_set = set(step.get("highlighted_pseudo_code_lines") or [])
+        highlighted_lines_set = set(step.get("highlighted_code_lines") or [])
         highlighted_function_names = {function_name for function_name, _line in highlighted_lines_set}
         call_stack = step.get("call_stack") or []
         for function_name, (grid_row, grid_column) in sorted(FUNCTION_BOX_GRID_POSITIONS.items(), key=lambda position_item: position_item[1]):
@@ -855,12 +895,12 @@ class NQueensGUI:
                 box_left_edge + 8, box_top_edge + 6, text=FUNCTION_BOXES[function_name]["title"], anchor="nw",
                 font=("TkFixedFont", function_panel_font_size, "bold"),
                 fill="#868e96" if text_should_be_dimmed else "#212529")
-            first_pseudo_code_line_top = box_top_edge + 6 + int(function_panel_font_size * 1.5) + 4
+            first_code_line_top = box_top_edge + 6 + int(function_panel_font_size * 1.5) + 4
             if is_setup_only_function:
                 canvas.create_text(
-                    box_left_edge + 8, first_pseudo_code_line_top, text="setup · Load only", anchor="nw",
+                    box_left_edge + 8, first_code_line_top, text="setup · Load only", anchor="nw",
                     font=("TkFixedFont", max(7, function_panel_font_size - 2)), fill="#868e96")
-                first_pseudo_code_line_top += int(function_panel_font_size * 1.3) + 2
+                first_code_line_top += int(function_panel_font_size * 1.3) + 2
             if function_name == "search_from_row" and step.get("recursion_depth") is not None and "search_from_row" in call_stack:
                 title_text_bounds = canvas.bbox(title_text_id)
                 if title_text_bounds:
@@ -868,41 +908,52 @@ class NQueensGUI:
                         title_text_bounds[2] + 6, box_top_edge + 6, text=f"×{step['recursion_depth']}",
                         anchor="nw", font=("TkFixedFont", function_panel_font_size, "bold"),
                         fill=active_arrow_colour)
-            canvas.create_line(box_left_edge + 6, first_pseudo_code_line_top - 3, box_right_edge - 6, first_pseudo_code_line_top - 3,
+            canvas.create_line(box_left_edge + 6, first_code_line_top - 3, box_right_edge - 6, first_code_line_top - 3,
                                fill="#dee2e6", width=1)
+            # Real code lines can be long and a box can hold many of them,
+            # so shrink this box's font and line spacing just enough to fit.
+            box_code_lines = FUNCTION_BOXES[function_name]["code_lines"]
+            longest_line_length = max((len(line_text) for line_text in box_code_lines), default=1)
+            box_code_font_size = max(6, min(function_panel_font_size, int((box_width_pixels - 30) / (longest_line_length * 0.62))))
+            box_code_line_spacing = max(9, int(box_code_font_size * 1.55))
+            available_code_height = int(box_bottom_edge - first_code_line_top - 4)
+            if box_code_lines and len(box_code_lines) * box_code_line_spacing > available_code_height:
+                box_code_line_spacing = max(6, available_code_height // len(box_code_lines))
+                if box_code_line_spacing < box_code_font_size + 2:
+                    box_code_font_size = max(6, box_code_line_spacing - 2)
             # Leading spaces are the block indent (2 spaces per level: under
             # a for/if header, dedented at else/return). Shift the text right
             # by that indent and draw a faint vertical guide per level, so
             # the scope of each block (incl. doubly-nested lines) is visible.
-            indent_pixels_per_space = function_panel_font_size * 0.62
-            for pseudo_code_line_number, pseudo_code_line_text in enumerate(FUNCTION_BOXES[function_name]["pseudo_code_lines"], start=1):
-                current_pseudo_code_line_top = first_pseudo_code_line_top + (pseudo_code_line_number - 1) * pseudo_code_line_spacing
-                if (function_name, pseudo_code_line_number) in highlighted_lines_set:
-                    canvas.create_rectangle(box_left_edge + 4, current_pseudo_code_line_top - 2, box_right_edge - 4,
-                                            current_pseudo_code_line_top + pseudo_code_line_spacing - 4,
+            indent_pixels_per_space = box_code_font_size * 0.62
+            for code_line_number, code_line_text in enumerate(box_code_lines, start=1):
+                current_code_line_top = first_code_line_top + (code_line_number - 1) * box_code_line_spacing
+                if (function_name, code_line_number) in highlighted_lines_set:
+                    canvas.create_rectangle(box_left_edge + 4, current_code_line_top - 2, box_right_edge - 4,
+                                            current_code_line_top + box_code_line_spacing - 2,
                                             fill=HIGHLIGHTED_LINE_COLOUR, outline="")
-                leading_space_count = len(pseudo_code_line_text) - len(pseudo_code_line_text.lstrip(" "))
+                leading_space_count = len(code_line_text) - len(code_line_text.lstrip(" "))
                 indent_level_count = leading_space_count // 2
                 for indent_level in range(1, indent_level_count + 1):
                     indent_guide_x = box_left_edge + 22 + indent_level * 2 * indent_pixels_per_space - 3
-                    canvas.create_line(indent_guide_x, current_pseudo_code_line_top - 2,
-                                       indent_guide_x, current_pseudo_code_line_top + pseudo_code_line_spacing - 2,
+                    canvas.create_line(indent_guide_x, current_code_line_top - 2,
+                                       indent_guide_x, current_code_line_top + box_code_line_spacing - 2,
                                        fill="#ced4da", width=1)
-                canvas.create_text(box_left_edge + 8, current_pseudo_code_line_top, text=str(pseudo_code_line_number), anchor="nw",
-                                   font=("TkFixedFont", max(7, function_panel_font_size - 1)),
+                canvas.create_text(box_left_edge + 8, current_code_line_top, text=str(code_line_number), anchor="nw",
+                                   font=("TkFixedFont", max(6, box_code_font_size - 1)),
                                    fill="#868e96")
-                canvas.create_text(box_left_edge + 22 + leading_space_count * indent_pixels_per_space, current_pseudo_code_line_top, text=pseudo_code_line_text.lstrip(" "), anchor="nw",
-                                   font=("TkFixedFont", function_panel_font_size),
+                canvas.create_text(box_left_edge + 22 + leading_space_count * indent_pixels_per_space, current_code_line_top, text=code_line_text.lstrip(" "), anchor="nw",
+                                   font=("TkFixedFont", box_code_font_size),
                                    fill=box_text_colour)
 
         # --- active arrow label last, so it stays readable on top
-        for active_label_centre_x, current_pseudo_code_line_top, active_label_text in pending_active_arrow_labels:
+        for active_label_centre_x, current_code_line_top, active_label_text in pending_active_arrow_labels:
             active_label_background_width = len(active_label_text) * function_panel_font_size * 0.62 + 10
             active_label_background_height = function_panel_font_size + 9
-            canvas.create_rectangle(active_label_centre_x - active_label_background_width / 2, current_pseudo_code_line_top - active_label_background_height / 2,
-                                    active_label_centre_x + active_label_background_width / 2, current_pseudo_code_line_top + active_label_background_height / 2,
+            canvas.create_rectangle(active_label_centre_x - active_label_background_width / 2, current_code_line_top - active_label_background_height / 2,
+                                    active_label_centre_x + active_label_background_width / 2, current_code_line_top + active_label_background_height / 2,
                                     fill=canvas_background_colour, outline="")
-            canvas.create_text(active_label_centre_x, current_pseudo_code_line_top, text=active_label_text, anchor="center",
+            canvas.create_text(active_label_centre_x, current_code_line_top, text=active_label_text, anchor="center",
                                font=("TkFixedFont", max(8, function_panel_font_size - 1), "bold"),
                                fill=active_arrow_colour)
 
@@ -1004,7 +1055,7 @@ class NQueensGUI:
         # line numbers, e.g. "search_from_row() > 6 - ..." (secondary highlighted
         # lines in other functions are shown in their boxes, not here).
         function_name = step.get("responsible_function_name")
-        line_numbers_for_active_function = [str(line_number) for line_function_name, line_number in step.get("highlighted_pseudo_code_lines", []) if line_function_name == function_name]
+        line_numbers_for_active_function = [str(line_number) for line_function_name, line_number in step.get("highlighted_code_lines", []) if line_function_name == function_name]
         if function_name and line_numbers_for_active_function:
             explanation_text_to_show = f"{FUNCTION_DISPLAY_NAMES.get(function_name, function_name)} › {', '.join(line_numbers_for_active_function)} — {step['why']}"
         else:

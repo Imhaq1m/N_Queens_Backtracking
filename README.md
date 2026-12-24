@@ -101,7 +101,7 @@ If counts differ, stop and tell Imran — it means the code changed.
 
 ## 5. Theory GUI walkthrough (`visual_gui.py`)
 
-Defaults: N=4, no fixed queens. Left = board, right = live pseudo-code.
+Defaults: N=4, no fixed queens. Left = board, right = live code (function boxes show the real lines that ran).
 
 **Board:** blue `Q` = queen, orange `F` = fixed queen, pink = attacked square.
 **Panel:** yellow = the line now executing; indented lines sit inside the
@@ -213,7 +213,7 @@ internals — it only listens to this event stream.
 into a step dict `{label, why, hl, board, cell, tone, link, tried, skipped,
 sols}`: attacked columns get explicit `skip` steps (with a red `link` line to
 the attacker), placements/removals get `ok`/`undo` steps, full boards get `sol`
-steps. `hl` marks which pseudo-code lines to light yellow; `tried/skipped/sols`
+steps. `hl` marks which code lines to light yellow; `tried/skipped/sols`
 freeze the counters at that moment. Result: Next/Undo is just `index ± 1`.
 
 **`NQueensGUI` — the replay.** `reload()` parses `N` + `fixed`, builds the tape
