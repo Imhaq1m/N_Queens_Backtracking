@@ -101,21 +101,26 @@ If counts differ, stop and tell Imran — it means the code changed.
 
 ## 5. Theory GUI walkthrough (`visual_gui.py`)
 
-Defaults: N=4, no fixed queens. Left = board, right = live code as sticky stacking cards.
+Defaults: N=4, no fixed queens. Left = board, right = live code as nested recursion frames.
 
 **Board:** blue `Q` = queen, orange `F` = fixed queen, pink = attacked square.
-**Panel:** the responsible function fills one large card with its whole
-curated real code; yellow = the line now executing; indented lines sit
-inside the for/if above them (faint guides mark each block's scope).
-Caller frames peek out as strips above the card (deep recursion shows a
-counted `⋯ +N earlier frames` strip), a just-returned related function
-peeks out as a `↩ returned` snippet, and functions outside the call path
-are chips in the header row. Click a strip/chip (or press `F`/`Shift+F`)
-to front a function for inspection; `Esc` returns to the live step.
-The explanation below variables starts `function() › line: code — why`.
-**Variables (live watch):** directly below the active card, every tracked variable's
-current value frozen at the highlighted line — `board`, `row`, `column`,
-`attacker`, counters. Highlighted = changed by this step; `—` = not assigned
+**Panel:** each live call frame is an indented box nested directly under
+the parent line that called it (connector arrow + `|| paused ↓ …` marker),
+so where execution sits in the stack is always visible, including on
+backtrack (the child vanishes and the parent expands in place). The
+active frame shows its whole curated real code with exactly one line
+highlighted yellow at a time — the tape steps line by line through
+`search_row` and `who_attacks`, not event by event. Ancestor frames are
+dimmed windows around their paused call line with their frozen variables
+in the header; functions outside the call path are chips in the header
+row. Click a frame/chip (or press `F`/`Shift+F`) to front a function for
+inspection; `Esc` returns to the live step. The explanation sits inline
+beside the highlighted line itself.
+**Variables (live watch):** directly below the nested panel, two blocks —
+**Globals** (make_steps-scope variables shared by every frame: `n/fixed`,
+the `board` list, `rows entered / skipped / solutions`) above **This
+frame** (the active frame's `row`, `column`, `attacker`) — every tracked
+variable's current value frozen at the highlighted line. Highlighted = changed by this step; `—` = not assigned
 yet in this frame (e.g. `column` on a solution step). Row/col shown 1-based
 as on the board; the code counts from 0.
 
@@ -125,19 +130,20 @@ as on the board; the code counts from 0.
 |--------|------|
 | Continue | Auto-play (replays from start if at end) |
 | Pause | Freeze |
-| Next / Undo | Step one event forward / back (`→` / `←` keys also work) |
+| Next / Undo | Step one executed line forward / back (`→` / `←` keys also work) |
 | Restart | Back to step 0 |
 | Skip to result | Jump to the final step |
 | **Another solution** | Jump to the **next solution board** (wraps to #1; tells you if 0 or 1 exist) |
-| `F` / `Shift+F`, `Esc` | Front next/previous function card for inspection / return to live step (clicking a strip/chip also works) |
+| `F` / `Shift+F`, `Esc` | Front next/previous function frame for inspection / return to live step (clicking a frame/chip also works) |
 
 **Inputs (top):** `N` (1–8; GUI cap — use `experiment.py` for 9–10), `fixed`
 e.g. `1:2, 3:4` meaning row 1 col 2 (1-indexed), `show skipped squares`,
 `show attacks`, `delay ms`. Press **Load** after changing anything.
 
-**30-second viva script:** Load N=4 → Next twice ("place, skip attacked") →
-Another solution ("here's layout 1… and layout 2") → point at yellow line ("the
-highlight is the actual line running").
+**30-second viva script:** Load N=4 → step/Continue through the first lines
+(checks, `who_attacks`, place, recurse) → Another solution ("here's layout 1…
+and layout 2") → point at the yellow line ("the highlight is the actual line
+running, one line at a time").
 
 ---
 
@@ -159,19 +165,23 @@ $1 wall unit, purple `P3` = $3 pole, orange `F` = pillar (pre-existing camera).
 Dashed circle = range halo (approximate — the green/red tint is the exact,
 wall-aware truth). `+N` badge = new streets that viewer would add;
 **green ring = winner**, grey = the rest; **yellow dashed = the blind cell** they fight over.
-**Panel:** sticky stacking cards, as in the theory GUI — the responsible
-function fills one large card (yellow = executing line, faint guides mark
-for/if scope), caller frames peek out above it, a just-returned
-`price` peeks out as a `↩ returned` snippet on mount steps, and
-absent functions are header chips. Click a strip/chip or press
-`F`/`Shift+F` to front a function; `Esc` returns to the live step.
-**Variables (live watch):** directly below the active card, every tracked
-variable's current value frozen at the highlighted line — `k / L / U`,
-`chosen`, `on map`, `blind`, `first blind`, `candidate`, `slots`,
-`cost spent`, `max new`, best costs, branches (short labels for the
-step's `chosen`, `first_blind`, etc.).
+**Panel:** nested recursion frames, as in the theory GUI — each live
+frame is an indented box under the parent line that called it (paused
+at the sort line 13 or the recurse line 16), with its frozen `chosen` /
+blind count in the header; the active frame shows its whole curated
+code with exactly one line highlighted, stepping line by line through
+`trace` / `search` / `rank`. Absent functions are header chips. Click a
+frame/chip or press `F`/`Shift+F` to front a function; `Esc` returns to
+the live step. The explanation sits inline beside the highlighted line.
+**Variables (live watch):** directly below the nested panel, two blocks —
+**Globals** (trace-scope variables shared by every frame: `k / L / U`,
+pillars/R, walls/streets, pillar cover $, the `chosen` trail + `on map`,
+best layout so far, branches, best costs) above **This frame** (the active
+frame's `blind`, `first blind`, `candidate`, `slots`, `cost spent`,
+`max new`) — every tracked variable's current value frozen at the
+highlighted line.
 Highlighted = changed by this step; `—` = not assigned yet in this frame
-(e.g. `cost spent` on a prune step, `candidate` on a scan step where
+(e.g. `cost spent` on a prune step, `candidate` on a sort step where
 the ranked best is shown instead). Sites shown 1-based as on the map.
 
 **Inputs (top):** `pillars` e.g. `3:3` (must be a street — buildings rejected),
@@ -180,14 +190,14 @@ the ranked best is shown instead). Sites shown 1-based as on the map.
 Press **Load** after changes (trace rebuilds; coverage toggle repaints live).
 
 **Counters** live in the variables block (`k / L / U`, blind count,
-best costs, branches/layouts); scan steps also name the race winner
+best costs, branches/layouts); sort steps also name the race winner
 in the status line.
 
 **Buttons:** same 7 as theory. **Another solution** hops between full covers:
 at R=2 there are 3 (`$10 new best` → `$12 pricier` → `$10 tied` → wraps) while the
 final answer stays $10 — say that sentence in the viva.
 
-**30-second viva script:** Load defaults → Next to first `scan … best row 2 col 4 (+11)`
+**30-second viva script:** Load defaults → step to the first sort (`ranked 6 viewers: best row 2 col 4 (+11)`)
 ("it measures every viewer first — row 1 col 3 loses to row 2 col 4") →
 Continue to the `k=3 impossible` step ("7 branches prove 3 can never cover") →
 Skip to result ("k=4, $10 optimal"). Bonus: set R=1, Load ("8 cameras — range is the cost driver").
@@ -220,12 +230,14 @@ pre-placed queens. Three sets make the attack test one lookup:
 `solution(board)`, `dead` (fixed conflict). The GUI never touches the solver's
 internals — it only listens to this event stream.
 
-**`make_steps()` — events become a rewindable tape.** Each event is snapshotted
-into a step dict `{label, why, hl, board, cell, tone, link, tried, skipped,
-sols}`: attacked columns get explicit `skip` steps (with a red `link` line to
-the attacker), placements/removals get `ok`/`undo` steps, full boards get `sol`
-steps. `hl` marks which code lines to light yellow; `tried/skipped/sols`
-freeze the counters at that moment. Result: Next/Undo is just `index ± 1`.
+**`make_steps()` — executed lines become a rewindable tape.** It re-runs
+the same search but records **one step per executed displayed line** (in
+`search_row` and a recording twin of `who_attacks`), exactly one line
+highlighted per step, in true execution order — loop headers, checks whose
+body is skipped, call and return lines included. Each step dict freezes
+`{label, why, func, lines, stack, arrow, depth, snap, cell, tone, link,
+rows_in, skipped, solutions, vals}` at that moment. Result: Next/Undo is
+just `index ± 1` (N=4 → 844 line steps).
 
 **`QueensGUI` — the replay.** `reload()` parses `N` + `fixed`, builds the tape
 once, renders step 0. `_draw_board()` paints Q/F ovals and pink attacked squares
@@ -277,22 +289,25 @@ For `k` in L..U (`need = k − pillars`):
 4. First feasible k returns immediately with its cheapest mix (k=4, $10);
    smaller k's all failed, so the count is proven optimal.
 
-**`trace()` — the same search, narrated for clicks.** Identical DFS, but
-before the mount loop it emits a **scan step** carrying
-`ranked = [(site, +new, $cost), …]` best-first plus the blind `target` — the GUI
-draws this as `+N` badges (green ring = winner, grey = rest, yellow dashed =
-the blind cell). Then per branch: mount (`ok`), prune (`bad`), solution
-(`sol`: `$10 new best` / `$12 pricier` / `$10 tied` — every finish is compared
-to the best at that moment), unmount (`undo`), failed-k summaries
-(`k=3 impossible (7 branches)`), and a final optimal step. R=2 → 647 steps.
+**`trace()` — the same search, narrated line by line.** Identical DFS, but
+it records **one step per executed displayed line** in `trace` / `search` /
+`rank` (bound prep and per-frame blind/slots computation run silently
+between steps). The sort step (search line 13) carries
+`ranked = [(site, +new, $cost), …]` best-first plus the blind `first_blind` —
+the GUI draws this as `+N` badges (green ring = winner, grey = rest, yellow
+dashed = the blind cell). Per branch: first-blind check, coverage/cost
+prune checks, mount, recurse, unmount, finished layouts compared to the
+best at that moment (`$10 new best` / `$12 pricier` / `$10 tied`), failed-k
+summaries (`k=3 impossible (7 branches)`), and a final optimal step.
+R=2 defaults → 1918 steps.
 
 **`CctvGUI` — the replay.** `reload()` parses pillars + R, rebuilds the
 coverage cache, builds the trace once. `_draw_board()` tints green/red from
 `covered_by()`, stamps W1/P3/FIX ovals, halos the R-disc, and rings the race.
-`_render()` = board + stacking-card panel (large active card with yellow
-line and call pill, ancestor peek strips, returned-function snippets,
-absent-function chips) + variables block below the card + explanation +
-status. Same 7 buttons plus `F`/`Shift+F`/`Esc` manual inspection;
+`_render()` = board + nested-frame panel (active frame with one yellow
+line and its explanation beside it, ancestor frames paused at their call
+lines above/around it, absent-function chips) + variables block below the
+panel + status. Same 7 buttons plus `F`/`Shift+F`/`Esc` manual inspection;
 **Another solution** hops `sols` 1 → 2 → 3 → wraps.
 
 ---
@@ -346,7 +361,7 @@ per-site weights, parallel k-split.
 - [ ] `visual_gui.py`: place → skip (red link) → solution → Another solution → wrap.
 - [ ] Say what the yellow line is and what `rows entered / skipped squares` mean;
       point at the Variables watch (highlighted = changed this step, `—` = not yet assigned).
-- [ ] `cctv_gui.py`: scan step (+11 winner) → `k=3 impossible` → final $10 layout;
+- [ ] `cctv_gui.py`: sort step (+11 winner) → `k=3 impossible` → final $10 layout;
       name the current `site` / `first_blind` from the Variables watch.
 - [ ] Explain wall $1 vs pole $3 + blind side ("the wall it bolts to blinds it").
 - [ ] Quote: k=4, $10, R sweep 8→2 cameras, queens-6 vs streets-4.

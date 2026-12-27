@@ -520,8 +520,8 @@ def best_cover(grid=MAP, pillars=frozenset(), cam_range=2):
 #   arrow  (sender, receiver, arg_label) active call arrow, or None
 #   depth    live search() frames at recording time, or None when search is absent
 #   tone     "valid" = green, "blocked" = red, "undo" = orange, "solution" = purple
-#   ranked   on "scan" steps: [(site, new_streets_it_adds, cost), ...] best-first,
-#            so the GUI can draw the "+N" coverage race before mounting
+#   ranked   on the sort step (search line 13): [(site, new_streets_it_adds, cost), ...]
+#            best-first, so the GUI can draw the "+N" coverage race before mounting
 #   first_blind   the blind square being covered on a scan step
 #   vals   variables in scope at the highlighted line (copies):
 #            cam_range + pillars always; L/U/k/new-allowed once
@@ -533,10 +533,15 @@ def best_cover(grid=MAP, pillars=frozenset(), cam_range=2):
 # ----------------------------------------------------------------------------
 def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
                 show_race=True, max_steps=30000):
-    """Run the search and record every step. Returns (steps, cut, summary).
+    """Run the search and record every executed line. Returns (steps, cut, summary).
 
-    show_prunes  record prune steps and pricier/tied finished layouts
-    show_race   record extra "scan" steps before each mount choice
+    Recording is line-by-line: each step highlights exactly one
+    displayed line (trace/search/rank), in true execution order.
+    Lines the GUI does not display (bound prep, blind/slots/best_new
+    computation inside a search frame) run silently between steps.
+
+    show_prunes  record steps that prune / finish pricier or tied
+    show_race   attach the "+N" race payload to each sort step
     max_steps         stop recording after this many steps (safety valve)
     `cut` is True if the max_steps was hit.
     """
@@ -601,18 +606,46 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
             "cost": snap_cost,
             "done": done_count,
             "best_cost": best_cost,
+            "best_done": list(best_done) if best_done is not None else None,
             "ranked": ranked,
             "first_blind": first_blind,
             "vals": out,
         })
 
-    # Step 0: the empty map (pillars, if any, are already bolted in).
+    def emit(label, why, func, lines, stack, cams, **kwargs):
+        """Record one single-line step; return True when the tape cap is hit."""
+        add_step(label, why, func, lines, stack, cams, **kwargs)
+        return len(steps) >= max_steps
+
+    # Setup steps: one per displayed trace() setup line (the prices
+    # loop over every street is shown once, not once per street).
+    # Nothing is mounted yet (pillars already bolted in). Green =
+    # watched, red = still blind; W1 = $1 wall unit, P3 = $3 pole.
     add_step(f"street map {len(grid)}x{len(grid[0])}: {len(streets)} streets, "
         f"{len(walls)} walls, range R={cam_range}",
-        "Nothing mounted yet (pillars already bolted in). trace starts, "
-        "branches += 1. Green = watched, red = still blind; W1 = $1 wall unit, P3 = $3 pole.",
-        "trace", [("trace", 1), ("trace", 8), ("trace", 9)],
+        "`walls = get_walls(grid)` — collect the building squares first: "
+        f"{len(walls)} walls on the {len(grid)}x{len(grid[0])} map.",
+        "trace", [("trace", 1)],
         ["trace"], sorted(pillars))
+    emit("trace: streets = get_streets(grid)",
+        "`streets = get_streets(grid)` — the street squares cameras must "
+        f"watch: {len(streets)} of them.",
+        "trace", [("trace", 2)], ["trace"], sorted(pillars))
+    emit("trace: covers = make_covers(...)",
+        "`covers = make_covers(streets, walls, cam_range)` — precompute "
+        f"which streets each site sees at range R={cam_range}.",
+        "trace", [("trace", 3)], ["trace"], sorted(pillars))
+    emit("trace: for site in streets:",
+        "`for site in streets:` — price loop over every street site "
+        "(shown once; it runs once per street).",
+        "trace", [("trace", 5)], ["trace"], sorted(pillars))
+    emit("trace: prices[site] = price(site, walls)",
+        "`prices[site] = price(site, walls)` — $1 next to a wall, $3 pole.",
+        "trace", [("trace", 6)], ["trace"], sorted(pillars))
+    emit("trace: pillar_cover = covered_by(pillars, covers)",
+        "`pillar_cover = covered_by(pillars, covers)` — streets already "
+        f"watched by the fixed pillars: {len(pillar_cover)}.",
+        "trace", [("trace", 8)], ["trace"], sorted(pillars))
 
     # Same bounds as best_cover(): the answer is between lower and upper.
     most_one = max(len(watched) for watched in covers.values())
@@ -634,17 +667,19 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
             break
 
         extra = k - len(pillars)
-        add_step(f"trying k={k} ({extra} new + {len(pillars)} pillars)",
+        if emit(f"trying k={k} ({extra} new + {len(pillars)} pillars)",
             f"Iterative deepening: prove k={k} impossible before trying larger. "
             f"Lower bound L={L}, greedy upper U={U}.",
             "trace",
-            [("trace", 10), ("trace", 11), ("trace", 12)],
+            [("trace", 10)],
             ["trace"], sorted(pillars),
             arrow=("trace", "search", "[], base"), k=k,
             vals={"L": L,
                              "U": U,
                              "k": k,
-                             "extra": extra})
+                             "extra": extra}):
+            cut = True
+            break
 
         # Per-k results (reset for each k). search() updates them via nonlocal.
         best_k_sites = None
@@ -652,9 +687,14 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
         tries_k = 0
 
         def search(chosen, covered):
-            """Same search as in best_cover(), but recording steps.
+            """Same search as in best_cover(), recording one step per line.
 
-            Returns True only as a "stop, the step cap was hit" signal.
+            Steps follow the displayed search/rank code line by line
+            (exactly one highlighted line each): line 1 check, prune
+            checks 2 and 5, first-blind/options 8-9, rank() calls during
+            the sort on line 13, then per candidate lines 14, 15, 16
+            (recurse) and 19 (pop). Returns True only as a "stop, the
+            step cap was hit" signal.
             """
             nonlocal branches, done_count
             nonlocal best_done, best_done_cost
@@ -668,10 +708,10 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
             blind = set(streets) - covered
 
             # Variables already assigned in this frame at this point. Each
-            # add_step() below adds extras only from the line that assigns
-            # them (slots, max_new..., cost_spent..., first_blind_
-            # street, site), so an unassigned variable stays absent
-            # from vals and the GUI watch shows "—" for it.
+            # step below adds extras only from the line that assigns
+            # them (slots, best_new, spent, first_blind, site), so an
+            # unassigned variable stays absent from vals and the GUI
+            # watch shows "—".
             def watch(**add):
                 out = {
                     "L": L,
@@ -686,185 +726,261 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
                 out.update(add)
                 return out
 
-            # Finished layout: every street is watched.
+            def rank_key(site):
+                """rank() key calls during options.sort(key=rank), recorded.
+
+                Returns (rank_tuple, full). Reads slots/best_new/spent/
+                first_blind from this frame at call time (the sort).
+                """
+                new_n = len(covers[site] - covered)
+                rank_vals = watch(slots=slots, best_new=best_new, spent=spent,
+                                  first_blind=first_blind, site=site,
+                                  adds=new_n, site_price=prices[site])
+                if emit(f"rank(({site[0] + 1},{site[1] + 1})): +{new_n} new streets",
+                        "`new_streets = len(covers[site] - covered)` — this "
+                        "viewer would watch that many still-blind streets.",
+                        "rank", [("rank", 2)], ["trace", "search", "rank"],
+                        sorted(set(chosen) | pillars),
+                        arrow=("search", "rank", "site"),
+                        depth=len(chosen) + 1, cell=site, k=k,
+                        first_blind=first_blind, vals=rank_vals):
+                    return None, True
+                rank_tuple = (-new_n, prices[site], site[0], site[1])
+                if emit(f"rank(({site[0] + 1},{site[1] + 1})): return {rank_tuple}",
+                        "`return (-new_streets, prices[site], site[0], site[1])` "
+                        "— sort key: most new streets first, then cheapest.",
+                        "rank", [("rank", 5)], ["trace", "search", "rank"],
+                        sorted(set(chosen) | pillars),
+                        arrow=("search", "rank", "site"),
+                        depth=len(chosen) + 1, cell=site, k=k,
+                        first_blind=first_blind, vals=rank_vals):
+                    return rank_tuple, True
+                return rank_tuple, False
+
+            here_cams = lambda: sorted(set(chosen) | pillars)
+
+            # Line 1: finished layout?
             if not blind:
                 done_count += 1
                 cost = pillar_cost + sum(prices[site] for site in chosen)
                 full_sites = sorted(set(chosen) | pillars)
                 if cost < best_k_cost:
-                    # Cheapest finish for this k so far: compare with the
-                    # best layout at the time and save it if it wins.
                     best_k_cost = cost
                     best_k_sites = list(chosen)
                     if cost < best_done_cost:
                         best_done_cost = cost
                         best_done = full_sites
-                    add_step(f"k={k}: layout covers all, cost ${cost} (new best)",
-                        "'no blind streets left' is true: every street is watched. "
-                        f"Cost ${cost} beats the previous best -- save it, go back, keep searching.",
+                    emit(f"k={k}: layout covers all, cost ${cost} (new best)",
+                        "`if not blind:` — true: every street is watched. "
+                        f"Cost ${cost} is the cheapest at k={k} so far — save "
+                        "it, then return and keep searching.",
                         "search", [("search", 1)], ["trace", "search"], full_sites,
-                        depth=len(chosen) + 1, tone="solution", k=k,
-                        vals=watch())
-                else:
-                    # A valid layout, but tied or pricier than the best for
-                    # this k. Record it (if wanted), but keep the best.
-                    if show_prunes:
-                        if cost == best_k_cost:
-                            verdict = "tied"
-                            note = "ties the best, not cheaper"
-                        else:
-                            verdict = "pricier"
-                            note = f"costlier than best ${best_k_cost}"
-                        add_step(f"k={k}: layout covers all, cost ${cost} ({verdict})",
-                            "'no blind streets left' is true: valid layout, "
-                            f"cost ${cost} — {note}. "
-                            "Compared against the best layout at the time; best stays "
-                            f"${best_k_cost}. Not kept, unwind and keep searching.",
-                            "search", [("search", 1)], ["trace", "search"], full_sites,
-                            depth=len(chosen) + 1, tone="valid", k=k,
-                            vals=watch())
+                        depth=len(chosen) + 1, tone="solution", k=k, vals=watch())
+                elif show_prunes:
+                    verdict = "ties the best, not cheaper" if cost == best_k_cost else f"costlier than best ${best_k_cost}"
+                    emit(f"k={k}: layout covers all, cost ${cost} ({verdict})",
+                        "`if not blind:` — true: a valid layout, but it "
+                        f"{verdict}. Best stays ${best_k_cost}; return and "
+                        "keep searching.",
+                        "search", [("search", 1)], ["trace", "search"], full_sites,
+                        depth=len(chosen) + 1, tone="valid", k=k, vals=watch())
                 return len(steps) >= max_steps
+            if emit(f"k={k}: {len(blind)} blind streets remain",
+                    "`if not blind:` — false: this layout is not finished, "
+                    f"{len(blind)} streets are still unwatched.",
+                    "search", [("search", 1)], ["trace", "search"], here_cams(),
+                    depth=len(chosen) + 1, k=k, vals=watch()):
+                return True
 
             slots = extra - len(chosen)
             if slots <= 0:
-                return False  # out of cameras, streets still blind
+                return False  # out of cameras, streets still blind (no displayed line)
 
-            # Prune 1 (coverage): cannot finish even with perfect cameras.
+            # Prune 1 prep (not displayed): unused sites + best_new.
             unused = [site for site in streets
-                               if site not in chosen and site not in pillars]
+                      if site not in chosen and site not in pillars]
             best_new = 0
             for site in unused:
                 new_n = len(covers[site] - covered)
                 if new_n > best_new:
                     best_new = new_n
+
+            # Line 2: coverage prune check.
             if best_new <= 0 or len(blind) > slots * best_new:
-                if show_prunes:
-                    add_step(f"k={k}: prune -- {len(blind)} blind > {slots} slots x max-new {best_new}",
-                        "'cameras used == k' logic: even if every remaining camera adds "
-                        "max-new streets, the blind streets cannot all be watched. Give up this branch.",
-                        "search", [("search", 2), ("search", 3), ("search", 4)], ["trace", "search"],
-                        sorted(set(chosen) | pillars),
-                        depth=len(chosen) + 1, tone="blocked", k=k,
-                        vals=watch(slots=slots,
-                            best_new=best_new))
-                return False
+                if not show_prunes:
+                    return False
+                emit(f"k={k}: prune -- {len(blind)} blind > {slots} slots x max-new {best_new}",
+                    "`if best_new <= 0 or len(blind) > slots * best_new:` — "
+                    f"true: even perfect cameras cannot watch {len(blind)} "
+                    f"blind streets with {slots} slots (max {best_new} new "
+                    "each). Give up this branch.",
+                    "search", [("search", 2)], ["trace", "search"], here_cams(),
+                    depth=len(chosen) + 1, tone="blocked", k=k,
+                    vals=watch(slots=slots, best_new=best_new))
+                return len(steps) >= max_steps
+            if emit(f"k={k}: coverage prune passes ({len(blind)} blind <= {slots} x {best_new})",
+                    "`if best_new <= 0 or len(blind) > slots * best_new:` — "
+                    f"false: {len(blind)} blind streets can still be covered "
+                    f"by {slots} cameras adding at most {best_new} new each.",
+                    "search", [("search", 2)], ["trace", "search"], here_cams(),
+                    depth=len(chosen) + 1, k=k,
+                    vals=watch(slots=slots, best_new=best_new)):
+                return True
 
-            # Prune 2 (cost): cheapest possible finish cannot beat the best.
             spent = pillar_cost + sum(prices[site] for site in chosen)
-            if spent + slots * WALL_COST > best_k_cost:
-                if show_prunes:
-                    add_step(f"k={k}: prune -- too expensive (${spent} + slots x $1 >= best ${best_k_cost})",
-                        "Cost bound: cheapest possible finish cannot beat the best layout "
-                        "at this k. Skip this bay.",
-                        "search", [("search", 5), ("search", 6), ("search", 7)], ["trace", "search"],
-                        sorted(set(chosen) | pillars),
-                        depth=len(chosen) + 1, tone="blocked", k=k,
-                        vals=watch(slots=slots,
-                            best_new=best_new,
-                            spent=spent))
-                return False
 
-            # Uncover-first: only cameras that can see the first blind
-            # square are candidates, tried best-first.
+            # Line 5: cost prune check.
+            if spent + slots * WALL_COST > best_k_cost:
+                if not show_prunes:
+                    return False
+                emit(f"k={k}: prune -- too expensive (${spent} + slots x $1 > best ${best_k_cost})",
+                    "`if spent + slots * WALL_COST > best_k_cost:` — true: "
+                    f"even the cheapest finish (${spent} + {slots} x $1) "
+                    f"cannot beat the best ${best_k_cost}. Skip this branch.",
+                    "search", [("search", 5)], ["trace", "search"], here_cams(),
+                    depth=len(chosen) + 1, tone="blocked", k=k,
+                    vals=watch(slots=slots, best_new=best_new, spent=spent))
+                return len(steps) >= max_steps
+            best_txt = f"${best_k_cost}" if best_k_cost != math.inf else "none yet"
+            if emit(f"k={k}: cost prune passes (spent ${spent})",
+                    "`if spent + slots * WALL_COST > best_k_cost:` — false: "
+                    f"the cheapest possible finish (${spent + slots}) can "
+                    f"still beat best {best_txt}.",
+                    "search", [("search", 5)], ["trace", "search"], here_cams(),
+                    depth=len(chosen) + 1, k=k,
+                    vals=watch(slots=slots, best_new=best_new, spent=spent)):
+                return True
+
+            # Line 8: first blind street.
             first_blind = sorted(blind)[0]
+            if emit(f"first blind street row {first_blind[0] + 1} col {first_blind[1] + 1}",
+                    "`first_blind = sorted(blind)[0]` — work on the first "
+                    "unwatched street; any full layout must watch it.",
+                    "search", [("search", 8)], ["trace", "search"], here_cams(),
+                    depth=len(chosen) + 1, cell=first_blind, k=k,
+                    first_blind=first_blind,
+                    vals=watch(slots=slots, best_new=best_new, spent=spent,
+                               first_blind=first_blind)):
+                return True
+
+            # Lines 9-12: candidate viewers of the first blind street.
             options = [site for site in unused
                        if first_blind in covers[site]]
+            if emit(f"{len(options)} viewers can watch the first blind street",
+                    "`options = [site for site in unused if first_blind in "
+                    "covers[site]]` — branch only on cameras that watch the "
+                    f"first blind street ({len(options)} of them).",
+                    "search", [("search", 9)], ["trace", "search"], here_cams(),
+                    depth=len(chosen) + 1, cell=first_blind, k=k,
+                    first_blind=first_blind,
+                    vals=watch(slots=slots, best_new=best_new, spent=spent,
+                               first_blind=first_blind)):
+                return True
 
-            def rank(site):
-                new_streets = len(covers[site] - covered)
-                return (-new_streets, prices[site], site[0], site[1])
-
-            options.sort(key=rank)
-
-            # Optional "scan" step: show the coverage race (+N badges)
-            # before any camera is mounted, so the audience can see the
-            # candidates ranked. The loop below still tries them all.
-            if show_race and options:
-                ranked = []
-                for site in options:
-                    new_n = len(covers[site] - covered)
-                    ranked.append((site, new_n, prices[site]))
-                top_site, top_new, top_cost = ranked[0]
-                top_txt = ", ".join(
-                    f"row {site[0] + 1} col {site[1] + 1} +{new_n} (${site_price})"
-                    for site, new_n, site_price in ranked[:4])
-                if len(ranked) > 4:
-                    more_txt = f" + {len(ranked) - 4} more"
-                else:
-                    more_txt = ""
-                add_step(f"scan {len(ranked)} viewers of blind row {first_blind[0] + 1} col {first_blind[1] + 1}: "
-                    f"best row {top_site[0] + 1} col {top_site[1] + 1} (+{top_new} new, ${top_cost})",
-                    f"First blind street is row {first_blind[0] + 1} col {first_blind[1] + 1}. "
-                    f"Coverage race (new streets each viewer would add): {top_txt}{more_txt}. "
-                    f"Best-first mounts row {top_site[0] + 1} col {top_site[1] + 1} first, but the loop "
-                    f"still tries every viewer below.",
-                    "rank",
-                    [("search", 8), ("search", 9),
-                     ("search", 13),
-                     ("rank", 2), ("rank", 3),
-                     ("rank", 4), ("rank", 5), ("rank", 6), ("rank", 7)],
-                    ["trace", "search", "rank"],
-                    sorted(set(chosen) | pillars),
-                    arrow=("search", "rank", "site"),
-                    depth=len(chosen) + 1, cell=None, tone=None,
-                    k=k, ranked=ranked, first_blind=first_blind,
-                    vals=watch(slots=slots,
-                        best_new=best_new,
-                        spent=spent,
-                        first_blind=first_blind))
-                if len(steps) >= max_steps:
+            # Line 13: sort best-first (rank() fires once per option first).
+            keys = {}
+            for cand in options:
+                key_tuple, full = rank_key(cand)
+                if full:
                     return True
+                keys[cand] = key_tuple
+            options.sort(key=lambda site: keys[site])
+            ranked = [(site, len(covers[site] - covered), prices[site])
+                      for site in options]
+            top_txt = ", ".join(
+                f"row {site[0] + 1} col {site[1] + 1} +{new_n} (${site_price})"
+                for site, new_n, site_price in ranked[:4])
+            more_txt = f" + {len(ranked) - 4} more" if len(ranked) > 4 else ""
+            top_site, top_new, top_cost = ranked[0]
+            if emit(f"ranked {len(ranked)} viewers: best row {top_site[0] + 1} col {top_site[1] + 1} (+{top_new} new, ${top_cost})",
+                    f"`options.sort(key=rank)` — best-first by most new "
+                    f"streets, then cheapest. Race: {top_txt}{more_txt}. "
+                    f"Mount row {top_site[0] + 1} col {top_site[1] + 1} first, "
+                    "but the loop still tries every viewer.",
+                    "search", [("search", 13)], ["trace", "search"], here_cams(),
+                    depth=len(chosen) + 1, cell=first_blind, k=k,
+                    ranked=ranked if show_race else None,
+                    first_blind=first_blind,
+                    vals=watch(slots=slots, best_new=best_new, spent=spent,
+                               first_blind=first_blind)):
+                return True
 
-            # Mount each candidate in turn: mount, search deeper, unmount.
+            # Lines 14-19: mount each candidate, search deeper, unmount.
             for site in options:
+                if emit(f"try viewer row {site[0] + 1} col {site[1] + 1} (${prices[site]})",
+                        "`for site in options:` — next candidate viewer "
+                        f"(screen row {site[0] + 1}, col {site[1] + 1}).",
+                        "search", [("search", 14)], ["trace", "search"], here_cams(),
+                        depth=len(chosen) + 1, cell=site, k=k,
+                        first_blind=first_blind,
+                        vals=watch(slots=slots, best_new=best_new, spent=spent,
+                                   first_blind=first_blind, site=site)):
+                    return True
                 chosen.append(site)
-                full_sites = sorted(set(chosen) | pillars)
-                if prices[site] == WALL_COST:
-                    cam_type = "wall $1"
-                    price_lines = [("price", 8), ("price", 9)]
-                else:
-                    cam_type = "pole $3"
-                    price_lines = [("price", 10)]
-                add_step(f"mount {cam_type} at row {site[0] + 1} col {site[1] + 1}",
-                    f"First blind street is row {first_blind[0] + 1} col {first_blind[1] + 1}. "
-                    f"Site row {site[0] + 1} col {site[1] + 1} sees it ({cam_type}); mark its disc "
-                    f"until walls/range, then cover with one fewer slot left.",
-                    "search",
-                    [("search", 14), ("search", 15), *price_lines],
-                    ["trace", "search"], full_sites,
-                    arrow=("search", "search", "chosen+site"),
-                    depth=len(chosen), cell=site, tone="valid", k=k,
-                    vals=watch(slots=slots,
-                        best_new=best_new,
-                        spent=spent,
-                        first_blind=first_blind, site=site,
-                        adds=len(covers[site] - covered),
-                        site_price=prices[site]))
+                adds = len(covers[site] - covered)
+                site_price = prices[site]
+                cam_type = "wall $1" if site_price == WALL_COST else "pole $3"
+                mount_vals = watch(slots=slots, best_new=best_new, spent=spent,
+                                   first_blind=first_blind, site=site,
+                                   adds=adds, site_price=site_price)
+                if emit(f"mount {cam_type} at row {site[0] + 1} col {site[1] + 1}",
+                        "`chosen.append(site)` — mount the "
+                        f"{cam_type} camera: it watches the first blind "
+                        f"street and {adds} new streets in total.",
+                        "search", [("search", 15)], ["trace", "search"],
+                        sorted(set(chosen) | pillars),
+                        arrow=("search", "search", "chosen+site"),
+                        depth=len(chosen), cell=site, tone="valid", k=k,
+                        first_blind=first_blind, vals=mount_vals):
+                    return True
+                if emit(f"k={k}: search deeper with row {site[0] + 1} col {site[1] + 1} mounted",
+                        "`full = search(chosen, covered | covers[site])` — "
+                        "recurse with this camera mounted and its streets "
+                        "marked covered.",
+                        "search", [("search", 16)], ["trace", "search"],
+                        sorted(set(chosen) | pillars),
+                        arrow=("search", "search", "chosen+site"),
+                        depth=len(chosen), cell=site, tone="valid", k=k,
+                        first_blind=first_blind, vals=mount_vals):
+                    return True
 
                 full = search(chosen, covered | covers[site])
 
                 chosen.pop()
                 if len(steps) >= max_steps:
                     return True
-
-                # Unmount step is always recorded, so Undo in the GUI has
-                # something to show even when pruned branches are hidden.
-                add_step(f"unmount row {site[0] + 1} col {site[1] + 1}; try next",
-                    "Nothing below worked (or all of it explored), so unmount and "
-                    "unmark the disc; the loop tries the next viewer.",
-                    "search", [("search", 19)], ["trace", "search"],
-                    sorted(set(chosen) | pillars),
-                    depth=len(chosen) + 1, cell=site, tone="undo", k=k,
-                    vals=watch(slots=slots,
-                        best_new=best_new,
-                        spent=spent,
-                        first_blind=first_blind, site=site,
-                        adds=len(covers[site] - covered),
-                        site_price=prices[site]))
-
+                if emit(f"unmount row {site[0] + 1} col {site[1] + 1}; try next",
+                        "`chosen.pop()` — nothing below worked (or all of "
+                        "it was explored), so unmount and unmark its "
+                        "streets; the loop tries the next viewer.",
+                        "search", [("search", 19)], ["trace", "search"],
+                        sorted(set(chosen) | pillars),
+                        depth=len(chosen) + 1, cell=site, tone="undo", k=k,
+                        first_blind=first_blind,
+                        vals=watch(slots=slots, best_new=best_new, spent=spent,
+                                   first_blind=first_blind, site=site,
+                                   adds=adds, site_price=site_price)):
+                    return True
                 if full:
                     return True
+
+            if emit(f"k={k}: every viewer tried here",
+                    "`for site in options:` — no viewers left, so the loop "
+                    "ends and this frame returns False.",
+                    "search", [("search", 14)], ["trace", "search"], here_cams(),
+                    depth=len(chosen) + 1, k=k, first_blind=first_blind,
+                    vals=watch(slots=slots, best_new=best_new, spent=spent,
+                               first_blind=first_blind)):
+                return True
             return False
+
+        # Trace line 13: the call itself, recorded just before it runs.
+        add_step(f"k={k}: search([], set(pillar_cover))",
+            "`search([], set(pillar_cover))` — start this k with nothing "
+            "chosen yet; pillars (if any) already watch some streets.",
+            "trace", [("trace", 13)], ["trace"], sorted(pillars),
+            arrow=("trace", "search", "[], base"), k=k,
+            vals={"L": L, "U": U, "k": k, "extra": extra})
 
         search([], set(pillar_cover))
         summary["tries"] += tries_k
@@ -880,7 +996,7 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
             add_step(f"k={k} feasible: cheapest within k costs ${best_k_cost}",
                 f"All smaller k exhausted, so k={k} is the minimum count; cheapest "
                 f"mix at this k costs ${best_k_cost}. Larger k cannot win on count.",
-                "trace", [("trace", 10), ("trace", 11), ("trace", 12)], ["trace"],
+                "trace", [("trace", 10)], ["trace"],
                 sorted(set(best_k_sites) | pillars), tone="solution", k=k,
                 vals={"L": L,
                                  "U": U,
@@ -893,7 +1009,7 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
             add_step(f"k={k} impossible ({tries_k} branches)",
                 f"Every branch hit 'cameras used == k with blind left'. k={k} "
                 f"proven impossible -- try k+1.",
-                "trace", [("trace", 10), ("trace", 11), ("trace", 12)], ["trace"],
+                "trace", [("trace", 10)], ["trace"],
                 sorted(pillars), tone="blocked", k=k,
                 vals={"L": L,
                                  "U": U,
@@ -907,7 +1023,7 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
         add_step(f"all streets watched with {summary['k']}: save best (cost ${summary['best_cost']})",
             "Optimal count proven (all smaller k exhausted) and cheapest mix saved. "
             "Install this layout.",
-            "trace", [("trace", 10), ("trace", 11), ("trace", 12)], ["trace"],
+            "trace", [("trace", 10)], ["trace"],
             summary["best_sites"], tone="solution", k=summary["k"],
             vals={"L": L,
                              "U": U,

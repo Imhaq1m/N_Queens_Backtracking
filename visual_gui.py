@@ -6,21 +6,28 @@ What you see
 ------------
 Left side:  the chessboard (canvas). Blue Q = a queen the search placed,
             orange F = a fixed queen, pink square = attacked.
-Right side: sticky stacking cards. The responsible function fills one
-            large card showing its whole (curated) real code, with the exact
-            executing line highlighted yellow and a pill naming the active
-            call. Ancestor call frames peek out above the card as strips
-            (deep recursion compresses into a counted strip), a just-returned
-            related function peeks out as a "↩ returned" snippet strip, and
-            functions absent from the call path sit in a chip header row.
-            Click a strip/chip (or press F / Shift+F) to front a function
-            for inspection; Esc returns to the live step.
-Variables:  a live watch block directly below the active card freezes each
-            variable's current value at the highlighted line (— = not
-            assigned yet in this frame); values changed by the current
-            step are highlighted.
-Below it:   a "function > line: code — why" sentence explains what that
-            line just did to the board.
+Right side: PROTOTYPE nested recursion frames (ui-alternative branch).
+            Each live call frame is an indented box nested directly under
+            the parent line that called it, so it stays obvious where
+            execution sits in the stack. Ancestor frames show a dimmed
+            window around their paused call line with their frozen
+            variables in the header (|| waiting); the active frame shows
+            its whole (curated) real code with the executing line
+            highlighted yellow. When the stack outgrows the panel it
+            bottom-anchors on the active frame, and backtracking simply
+            reveals the parent in place. Functions absent from the call
+            path sit in a chip header row. Click a frame/chip (or press
+            F / Shift+F) to front a function for inspection; Esc returns
+            to the live step.
+Variables:  two live watch blocks below the panel — Globals (the
+            make_steps-scope variables every frame shares: n/fixed, the
+            board list, counters) and This frame (the active frame's
+            locals) — each freezing current values at the highlighted
+            line (— = not assigned yet in this frame); values changed
+            by the current step are highlighted.
+Explanation:  shown inline beside the highlighted line itself (or just
+            under it when the code line is too long), so the audience
+            reads the line and its reason together.
 
 Buttons: Continue (play), Pause, Next (one step), Undo (one step back),
 Restart, Skip to result, Another solution (jump to the next finished
@@ -205,21 +212,24 @@ SETUP_FILL = "#f1f3f5"     # dim fill for Load-only setup boxes
 ARROW_COL = "#adb5bd"           # faint static arrows
 ACTIVE_ARROW_COL = "#228be6"    # active arrow when the step has no tone
 
-# Variable watch panel: one row per tracked value, laid out in two blocks
-# (even rows left, odd rows right). Each row's text comes from the step's
-# frozen "vals" (plus the step's board/counters) via
-# _watch_text(); a row whose text differs from the previous
-# step's is highlighted, so the audience sees exactly what this step changed.
+# Variable watch panel: two labelled blocks in a 3-column grid.
+# "global" rows track variables in make_steps() scope that every
+# search_row/who_attacks frame shares (n, fixed, the board list and
+# the counters); "frame" rows track the active frame's own locals.
+# Each row's text comes from the step's frozen "vals" (plus the
+# step's board/counters) via _watch_text(); a row whose text differs
+# from the previous step's is highlighted, so the audience sees
+# exactly what this step changed.
 WATCH_ROWS = [
-    ("n_fixed", "N / fixed"),
-    ("board", "board[row]"),
-    ("row", "row"),
-    ("column", "column"),
-    ("attacker", "attacker"),
-    ("pair", "pair"),
-    ("rows_in", "rows entered"),
-    ("skipped", "skipped"),
-    ("solutions", "solutions"),
+    ("n_fixed", "N / fixed", "global"),
+    ("board", "board[row]", "global"),
+    ("rows_in", "rows entered", "global"),
+    ("skipped", "skipped", "global"),
+    ("solutions", "solutions", "global"),
+    ("row", "row", "frame"),
+    ("column", "column", "frame"),
+    ("attacker", "attacker", "frame"),
+    ("pair", "pair", "frame"),
 ]
 WATCH_CHANGED = "#fff3bf"   # pale yellow: value changed by this step
 
@@ -281,7 +291,12 @@ def who_attacks(board, row, column):
 
 
 def make_steps(n, fixed, show_skips=True, max_steps=30000):
-    """Run the search once and record every event as one step.
+    """Run the search once and record every executed line as one step.
+
+    Recording is line-by-line (the normal tape): each step highlights
+    exactly one displayed line, in true execution order, including
+    loop headers, checks whose body is skipped, and call lines. The
+    fixed-clash exception tape below is the only multi-line tape.
 
     Returns (steps, cut).
 
@@ -373,11 +388,11 @@ def make_steps(n, fixed, show_skips=True, max_steps=30000):
 
         func/lines/stack/arrow/depth describe the call situation at this
         event, so the GUI can glow the right box, highlight the right
-        code line(s), light the active arrow, and show depth -
+        code line, light the active arrow, and show depth -
         all recorded now, so Undo just redraws an earlier step.
-        Invariant: stack[-1] == func ("lines" may also name a secondary
-        function whose line is highlighted, e.g. who_attacks just
-        returned None on a "place" step).
+        Invariant: stack[-1] == func, and "lines" holds exactly one
+        (func, line) — the single line executing at this step. (The
+        fixed-clash exception tape above is the only multi-line tape.)
         """
         nonlocal rows_in, skipped, sol_count
         if board_snap is None:
@@ -410,105 +425,260 @@ def make_steps(n, fixed, show_skips=True, max_steps=30000):
         })
 
     add_step("start: empty board, enter row 1",
-        "Nothing placed yet. search_row(row 1) starts, rows_in += 1. "
-        "Blue Q = queen, orange F = fixed queen; pink = attacked.",
-        "make_steps", [("make_steps", 1), ("make_steps", 2), ("make_steps", 7)],
+        "Nothing placed yet. Next line is `search_row(0)`: search_row starts "
+        "by counting this row in rows_in. Blue Q = queen, orange F = fixed "
+        "queen; pink = attacked.",
+        "make_steps", [("make_steps", 7)],
         ["make_steps"], arrow=("make_steps", "search_row", "row=0"),
         vals={"row": 0})
 
     cut = False
 
-    def search_row(row):
-        """Search from `row` downwards, recording steps along the way.
+    def emit(label, why, func, lines, stack, **kwargs):
+        """Record one single-line step; return True when the tape cap is hit."""
+        add_step(label, why, func, lines, stack, **kwargs)
+        return len(steps) >= max_steps
 
+    def who_recorded(row, column):
+        """who_attacks() twin that records one step per line it executes.
+
+        Returns (attacker, full): attacker is who_attacks' result and
+        full says the tape cap was hit, so the caller stops recording.
+        The silent who_attacks() above stays for show_skips=False.
+        """
+        who_stack = ["make_steps", "search_row", "who_attacks"]
+        who_depth = row + 1
+        for a_row, a_col in enumerate(board):
+            a_vals = {"row": row, "column": column, "a_row": a_row, "a_col": a_col}
+            queen_txt = f"col {a_col + 1}" if a_col >= 0 else "no queen"
+            if emit(f"who_attacks: board row {a_row + 1} ({queen_txt})",
+                    f"`for a_row, a_col in enumerate(board):` — next board row "
+                    f"{a_row + 1} (screen), a_col={a_col} ({queen_txt}).",
+                    "who_attacks", [("who_attacks", 1)], who_stack,
+                    arrow=("search_row", "who_attacks", "board, row, column"),
+                    depth=who_depth, cell=(row, column), vals=a_vals):
+                return None, True
+            own_or_empty = a_row == row or a_col < 0
+            if a_row == row:
+                reason = (f"a_row == row ({a_row}) — this is the target's own "
+                          f"row, so its queen is ignored.")
+            elif a_col < 0:
+                reason = f"a_col < 0 ({a_col}) — this row is empty, nothing attacks."
+            else:
+                reason = (f"a_row={a_row}, a_col={a_col} — a queen in another "
+                          f"row, so keep checking it.")
+            if emit(f"who_attacks: row {a_row + 1} own row or empty? {own_or_empty}",
+                    f"`if a_row == row or a_col < 0:` — {reason}",
+                    "who_attacks", [("who_attacks", 3)], who_stack,
+                    depth=who_depth, cell=(row, column), vals=a_vals):
+                return None, True
+            if own_or_empty:
+                if emit(f"who_attacks: continue past board row {a_row + 1}",
+                        "`continue` — skip this board row and take the next one.",
+                        "who_attacks", [("who_attacks", 5)], who_stack,
+                        depth=who_depth, cell=(row, column), vals=a_vals):
+                    return None, True
+                continue
+            if emit(f"who_attacks: queen col {a_col + 1} == target col {column + 1}?",
+                    f"`if a_col == column:` — queen column={a_col} vs "
+                    f"target column={column}.",
+                    "who_attacks", [("who_attacks", 6)], who_stack,
+                    depth=who_depth, cell=(row, column), vals=a_vals):
+                return None, True
+            if a_col == column:
+                attacker = (a_row, a_col, "column")
+                if emit(f"who_attacks: attacked from row {a_row + 1} col {a_col + 1} (column)",
+                        f"`return (a_row, a_col, \"column\")` — same column as the "
+                        f"target, so row {row + 1} col {column + 1} is attacked.",
+                        "who_attacks", [("who_attacks", 7)], who_stack,
+                        depth=who_depth, cell=(row, column), tone="blocked",
+                        link=(row, column, a_row, a_col),
+                        vals={**a_vals, "attacker": attacker}):
+                    return attacker, True
+                return attacker, False
+            vert = abs(row - a_row)
+            horiz = abs(column - a_col)
+            if emit(f"who_attacks: diagonal? |{vert}| == |{horiz}|?",
+                    f"`if abs(row - a_row) == abs(column - a_col):` — "
+                    f"|{row}-{a_row}|={vert} vs |{column}-{a_col}|={horiz} → "
+                    f"{'equal, so diagonal!' if vert == horiz else 'not equal.'}",
+                    "who_attacks", [("who_attacks", 9)], who_stack,
+                    depth=who_depth, cell=(row, column), vals=a_vals):
+                return None, True
+            if vert == horiz:
+                attacker = (a_row, a_col, "diagonal")
+                if emit(f"who_attacks: attacked from row {a_row + 1} col {a_col + 1} (diagonal)",
+                        f"`return (a_row, a_col, \"diagonal\")` — diagonal to the "
+                        f"target, so row {row + 1} col {column + 1} is attacked.",
+                        "who_attacks", [("who_attacks", 11)], who_stack,
+                        depth=who_depth, cell=(row, column), tone="blocked",
+                        link=(row, column, a_row, a_col),
+                        vals={**a_vals, "attacker": attacker}):
+                    return attacker, True
+                return attacker, False
+        if emit("who_attacks: every board row checked",
+                "`for a_row, a_col in enumerate(board):` — no more board "
+                "rows, so the loop ends.",
+                "who_attacks", [("who_attacks", 1)], who_stack,
+                depth=who_depth, cell=(row, column),
+                vals={"row": row, "column": column}):
+            return None, True
+        if emit("who_attacks: return None (safe)",
+                "`return None` — no queen attacks this square, so it is safe.",
+                "who_attacks", [("who_attacks", 13)], who_stack,
+                depth=who_depth, cell=(row, column),
+                vals={"row": row, "column": column, "attacker": None}):
+            return None, True
+        return None, False
+
+    def search_row(row):
+        """Search from `row` downwards, one recorded step per executed line.
+
+        The steps follow the displayed search_row/who_attacks code line
+        by line (exactly one highlighted line each), including loop
+        headers, checks whose body is skipped, and call/return lines.
         Returns True only as a "tape is full, stop recording" signal.
         """
         nonlocal rows_in, skipped, sol_count
         rows_in += 1
         if len(steps) >= max_steps:
             return True
+        frame_depth = row + 1
+        frame_stack = ["make_steps", "search_row"]
 
-        # Past the last row: this board is a complete solution. Save a
-        # snapshot, then return so the caller tries the next column.
+        # Line 1: past the last row?
         if row == n:
             sol_count += 1
-            add_step(f"solution #{sol_count} found",
+            emit(f"solution #{sol_count} found",
                 "'past the last row' is true: every row has one safe queen, "
                 "so save this board, then unwind and keep searching.",
-                "search_row", [("search_row", 1)], ["make_steps", "search_row"],
-                depth=row + 1, tone="solution", board_snap=board.copy(),
+                "search_row", [("search_row", 1)], frame_stack,
+                arrow=("search_row", "search_row", "row+1"),
+                depth=frame_depth, tone="solution", board_snap=board.copy(),
                 vals={"row": row})
             return len(steps) >= max_steps
+        if emit(f"row {row + 1}: not past the last row",
+                f"`if row == n:` — row={row}, n={n} → false, keep filling rows.",
+                "search_row", [("search_row", 1)], frame_stack,
+                arrow=("search_row", "search_row", "row+1"),
+                depth=frame_depth, vals={"row": row}):
+            return True
 
-        # Fixed row: the queen stays; just record it and go deeper.
-        if row in fixed:
+        # Line 2: fixed queen in this row?
+        is_fixed = row in fixed
+        if emit(f"row {row + 1}: fixed queen here? {is_fixed}",
+                f"`if row in fixed:` — row={row} "
+                f"{'is' if is_fixed else 'is not'} in fixed {fixed} "
+                f"→ {'take the fixed branch.' if is_fixed else 'use the loop below.'}",
+                "search_row", [("search_row", 2)], frame_stack,
+                depth=frame_depth, vals={"row": row}):
+            return True
+
+        if is_fixed:
             column = fixed[row]
-            add_step(f"fixed row {row + 1}: keep F at col {column + 1}",
-                "'fixed queen' line hits: F stays, nothing new blocked, "
-                f"search_row(row {row + 2}) next.",
-                "search_row", [("search_row", 2), ("search_row", 3), ("search_row", 4)], ["make_steps", "search_row"],
-                arrow=("search_row", "search_row", "row+1"), depth=row + 1,
-                cell=(row, column), tone="valid",
-                vals={"row": row, "column": column})
+            if emit(f"row {row + 1}: column = fixed col {column + 1}",
+                    f"`column = fixed[row]` — this row's queen is fixed at "
+                    f"screen col {column + 1}.",
+                    "search_row", [("search_row", 3)], frame_stack,
+                    depth=frame_depth, cell=(row, column), tone="valid",
+                    vals={"row": row, "column": column}):
+                return True
+            if emit(f"row {row + 1}: return search_row(row + 1)",
+                    "`return search_row(row + 1)` — keep the fixed queen, "
+                    "search the next row, and return whatever it returns.",
+                    "search_row", [("search_row", 4)], frame_stack,
+                    depth=frame_depth, cell=(row, column), tone="valid",
+                    vals={"row": row, "column": column}):
+                return True
             return search_row(row + 1)
 
-        # Try every column in this row, left to right.
+        # Lines 5-11: try every column in this row, left to right.
         for column in range(n):
-            attacker = who_attacks(board, row, column)
+            if emit(f"row {row + 1}: try col {column + 1}",
+                    f"`for column in range(n):` — column={column} "
+                    f"(screen col {column + 1}).",
+                    "search_row", [("search_row", 5)], frame_stack,
+                    depth=frame_depth, cell=(row, column),
+                    vals={"row": row, "column": column}):
+                return True
+            if emit(f"row {row + 1} col {column + 1}: attacker = who_attacks(...)",
+                    "`attacker = who_attacks(board, row, column)` — call "
+                    "who_attacks: it checks every queen already placed.",
+                    "search_row", [("search_row", 6)], frame_stack,
+                    arrow=("search_row", "who_attacks", "board, row, column"),
+                    depth=frame_depth, cell=(row, column),
+                    vals={"row": row, "column": column}):
+                return True
+            if show_skips:
+                attacker, full = who_recorded(row, column)
+            else:
+                attacker, full = who_attacks(board, row, column), False
+            if full:
+                return True
             if attacker:
-                # Attacked square: count it, optionally record a red
-                # "skip" step with a link to the attacking queen.
+                atk_txt = f"{attacker} (row {attacker[0] + 1}/col {attacker[1] + 1}, {attacker[2]})"
+            else:
+                atk_txt = "None (safe)"
+            if emit(f"row {row + 1} col {column + 1}: if attacker: {attacker is not None}",
+                    f"`if attacker:` — attacker is {atk_txt} → "
+                    f"{'true, so the body runs.' if attacker else 'false, so the body is skipped.'}",
+                    "search_row", [("search_row", 7)], frame_stack,
+                    depth=frame_depth, cell=(row, column),
+                    tone="blocked" if attacker else None,
+                    link=(row, column, attacker[0], attacker[1]) if attacker else None,
+                    vals={"row": row, "column": column, "attacker": attacker}):
+                return True
+            if attacker:
                 skipped += 1
                 if show_skips:
-                    a_row, a_col, kind = attacker
-                    if kind == "column":
-                        txt = "same column"
-                        who_lines = [("who_attacks", 6), ("who_attacks", 7), ("who_attacks", 8)]
-                    else:
-                        txt = "diagonal"
-                        who_lines = [("who_attacks", 9), ("who_attacks", 10), ("who_attacks", 11), ("who_attacks", 12)]
-                    add_step(f"skip row {row + 1} col {column + 1}: attacked ({kind})",
-                        f"A queen here would be attacked by row {a_row + 1}/col {a_col + 1} "
-                        f"({txt}). "
-                        "The red line shows the clash -> try the next column.",
-                        "who_attacks",
-                        [("search_row", 6), *who_lines,
-                         ("search_row", 7), ("search_row", 8)],
-                        ["make_steps", "search_row", "who_attacks"],
-                        arrow=("search_row", "who_attacks", "board, row, col"),
-                        depth=row + 1, cell=(row, column), tone="blocked",
-                        link=(row, column, a_row, a_col),
-                        vals={"row": row, "column": column, "attacker": attacker})
-                    if len(steps) >= max_steps:
+                    if emit(f"skip row {row + 1} col {column + 1}: attacked ({attacker[2]})",
+                            f"`continue` — attacked by row {attacker[0] + 1}/col "
+                            f"{attacker[1] + 1} ({attacker[2]}); skip this square "
+                            f"and try the next column.",
+                            "search_row", [("search_row", 8)], frame_stack,
+                            depth=frame_depth, cell=(row, column), tone="blocked",
+                            link=(row, column, attacker[0], attacker[1]),
+                            vals={"row": row, "column": column, "attacker": attacker}):
                         return True
                 continue
 
-            # Safe square: place the queen, search the next row, undo.
             board[row] = column
-            add_step(f"place queen row {row + 1} col {column + 1}",
-                f"Column {column + 1} is safe: 'put queen here' draws Q and its column "
-                f"and diagonals turn pink; then search_row(row {row + 2}) goes one step deeper.",
-                "search_row",
-                [("search_row", 9), ("search_row", 10), ("who_attacks", 13)],
-                ["make_steps", "search_row"],
-                arrow=("search_row", "search_row", "row+1"), depth=row + 1,
-                cell=(row, column), tone="valid",
-                vals={"row": row, "column": column, "attacker": None})
-            if len(steps) >= max_steps:
+            if emit(f"place queen row {row + 1} col {column + 1}",
+                    "`board[row] = column` — attacker is None (safe), so "
+                    "place the queen here.",
+                    "search_row", [("search_row", 9)], frame_stack,
+                    depth=frame_depth, cell=(row, column), tone="valid",
+                    vals={"row": row, "column": column, "attacker": None}):
+                return True
+            if emit(f"row {row + 1}: search deeper from col {column + 1}",
+                    "`full = search_row(row + 1)` — call the next row, and "
+                    "remember this frame so we can undo afterwards.",
+                    "search_row", [("search_row", 10)], frame_stack,
+                    arrow=("search_row", "search_row", "row+1"),
+                    depth=frame_depth, cell=(row, column), tone="valid",
+                    vals={"row": row, "column": column, "attacker": None}):
                 return True
 
             full = search_row(row + 1)
+            if full:
+                return True
 
             board[row] = -1
-            add_step(f"backtrack: remove row {row + 1}",
-                "Nothing below worked (or all of it was explored), so 'take queen "
-                "away' erases this Q and unblocks its column; "
-                "the loop tries the next column.",
-                "search_row", [("search_row", 11)], ["make_steps", "search_row"],
-                depth=row + 1, cell=(row, column), tone="undo",
-                vals={"row": row, "column": column, "attacker": None})
-            if full or len(steps) >= max_steps:
+            if emit(f"backtrack: remove row {row + 1} queen (col {column + 1})",
+                    "`board[row] = -1` — the deeper search has finished (or "
+                    "failed), so take this queen away and try the next column.",
+                    "search_row", [("search_row", 11)], frame_stack,
+                    depth=frame_depth, cell=(row, column), tone="undo",
+                    vals={"row": row, "column": column, "attacker": None}):
                 return True
+
+        if emit(f"row {row + 1}: every column tried",
+                "`for column in range(n):` — no columns left, so the loop "
+                "ends and this frame returns False.",
+                "search_row", [("search_row", 5)], frame_stack,
+                depth=frame_depth, cell=(row, column),
+                vals={"row": row, "column": column}):
+            return True
         return False
 
     search_row(0)
@@ -593,10 +763,9 @@ class QueensGUI:
         self.board_canvas.bind("<Configure>", lambda event: self._render())
         self._build_legend(board_area_frame)
 
-        # Right column (75%): sticky stacking-card canvas on top, then the
+        # Right column (75%): nested-recursion canvas on top, then the
         # variables block and explanation below it (code > variables >
-        # explanation). The canvas draws chips, peek strips, and the one
-        # large active function card.
+        # explanation). The canvas draws chips and the nested frame stack.
         right_frame = ttk.Frame(middle_area_frame)
         right_frame.grid(row=0, column=1, sticky="nsew")
         code_frame = ttk.Frame(right_frame, padding=0)
@@ -610,9 +779,11 @@ class QueensGUI:
         self.code_canvas.bind("<Button-1>", self._on_click)
         self.code_canvas.bind("<Motion>", self._on_move)
 
-        # ---- Variable watch: below the active card, in the right column ----
-        # Three stable columns of tracked variables. _show_watch()
-        # fills values from the current step's frozen vals and
+        # ---- Variable watch: Globals block + This-frame block ----
+        # Three stable columns per block. Globals are the make_steps()-
+        # scope variables every frame shares (they keep changing while
+        # frames come and go); frame rows are the active frame's locals.
+        # _show_watch() fills values from the current step and
         # highlights what this step changed.
         self.watch_bg = main_window.cget("bg")
         variables_frame = ttk.Frame(right_frame, padding=(8, 4, 8, 2))
@@ -620,28 +791,43 @@ class QueensGUI:
         for col in range(3):
             variables_frame.columnconfigure(col, weight=1)
         self.var_labels = {}
-        for row, (row_id, row_label) in enumerate(WATCH_ROWS):
-            grid_row = row // 3
-            grid_column = row % 3
-            cell_frame = ttk.Frame(variables_frame)
-            cell_frame.grid(row=grid_row, column=grid_column, sticky="ew", padx=(0, 6), pady=1)
-            cell_frame.columnconfigure(1, weight=1)
-            tk.Label(cell_frame, text=row_label + " =", anchor="e",
-                     font=("TkFixedFont", 10, "bold"), bg=self.watch_bg).grid(
-                         row=0, column=0, sticky="e", padx=(0, 2))
-            value_label = tk.Label(cell_frame, text="—", anchor="w", justify="left",
-                                   font=("TkFixedFont", 10), bg=self.watch_bg,
-                                   relief="sunken", borderwidth=1, padx=4, wraplength=210)
-            value_label.grid(row=0, column=1, sticky="ew")
-            self.var_labels[row_id] = value_label
+        grid_row = 0
+        for group_title, group_id in (
+                ("Globals — shared by every frame (make_steps scope)", "global"),
+                ("This frame", "frame")):
+            tk.Label(variables_frame, text=group_title, anchor="w",
+                     font=("TkFixedFont", 10, "bold"), fg="#212529",
+                     bg=self.watch_bg).grid(
+                         row=grid_row, column=0, columnspan=3, sticky="w", pady=(2, 1))
+            grid_row += 1
+            group_rows = [(row_id, row_label)
+                          for row_id, row_label, grp in WATCH_ROWS if grp == group_id]
+            for offset, (row_id, row_label) in enumerate(group_rows):
+                cell_frame = ttk.Frame(variables_frame)
+                cell_frame.grid(row=grid_row + offset // 3, column=offset % 3,
+                                sticky="ew", padx=(0, 6), pady=1)
+                cell_frame.columnconfigure(1, weight=1)
+                tk.Label(cell_frame, text=row_label + " =", anchor="e",
+                         font=("TkFixedFont", 10, "bold"), bg=self.watch_bg).grid(
+                             row=0, column=0, sticky="e", padx=(0, 2))
+                value_label = tk.Label(cell_frame, text="—", anchor="w", justify="left",
+                                       font=("TkFixedFont", 10), bg=self.watch_bg,
+                                       relief="sunken", borderwidth=1, padx=4, wraplength=210)
+                value_label.grid(row=0, column=1, sticky="ew")
+                self.var_labels[row_id] = value_label
+            grid_row += (len(group_rows) + 2) // 3
         tk.Label(variables_frame,
                  text="highlighted = changed by this step · — = not assigned yet in this frame · "
                       "row/col shown 1-based as on the board (the code counts from 0)",
                  anchor="w", font=("TkFixedFont", 8), fg="#868e96",
                  bg=self.watch_bg).grid(
-                     row=(len(WATCH_ROWS) + 2) // 3, column=0, columnspan=3, sticky="w", pady=(2, 0))
+                     row=grid_row, column=0, columnspan=3, sticky="w", pady=(2, 0))
 
-        # ---- Explanation: below variables in the right column ----
+        # ---- Explanation: now inline beside the highlighted line ----
+        # The why text lives in the code canvas next to the line it
+        # explains (see _draw_code); this bottom label is kept only as a
+        # hidden holder so _render's text update has somewhere to write,
+        # and unpacking it gives the nested stack the extra height.
         why_frame = ttk.Frame(right_frame, padding=(8, 2, 8, 4))
         why_frame.pack(fill="x")
         why_frame.columnconfigure(0, weight=1)
@@ -649,11 +835,10 @@ class QueensGUI:
         self.why_label = tk.Label(why_frame, text="", anchor="nw", justify="left",
                             font=("TkDefaultFont", 11), height=2)
         self.why_label.grid(row=0, column=0, sticky="nsew")
-        # Counters are already in the variables block; keeping the full
-        # width for the explanation lets its text fit in two lines.
         why_frame.bind("<Configure>",
                    lambda event: self.why_label.config(
                        wraplength=max(200, event.width - 16)))
+        why_frame.pack_forget()
 
         # One bottom row: status text left, transport buttons right.
         bottom_frame = ttk.Frame(main_window, padding=(8, 2, 8, 10))
@@ -1114,52 +1299,91 @@ class QueensGUI:
                 break
         self.code_canvas.config(cursor=cursor)
 
+    # ----- prototype nested-recursion view (ui-alternative branch) -----
+
+    def _frame_chain(self, step):
+        """Live frames root -> leaf as (func, ordinal), active frame last."""
+        responsible = step.get("func")
+        chain = self._all_frames(step)
+        ordinal = (step.get("depth") or 1) if responsible == "search_row" else 1
+        if responsible and (not chain or chain[-1] != (responsible, ordinal)):
+            chain.append((responsible, ordinal))
+        return chain
+
+    def _paused_line(self, func, ordinal, child_func, step):
+        """Display row where this waiting frame is paused (its call line)."""
+        if func == "make_steps":
+            return 3 if child_func == "fixed_clash" else 7
+        if func == "search_row":
+            if child_func == "who_attacks":
+                return 6
+            row = ordinal - 1
+            fixed = (step.get("vals") or {}).get("fixed") or getattr(self, "fixed", {}) or {}
+            return 4 if row in fixed else 10
+        for line_func, line_number in step.get("lines") or []:
+            if line_func == func:
+                return line_number
+        return 1
+
+    def _frame_header(self, func, ordinal, is_active, child_func, step):
+        """Frame title carrying this frame's frozen variables (raw code values)."""
+        vals = step.get("vals") or {}
+        snap = step.get("snap") or []
+        state = "▶ running" if is_active else "|| waiting"
+        if func == "search_row":
+            row = ordinal - 1
+            if vals.get("column") is not None and (is_active or child_func == "who_attacks"):
+                col = vals["column"]
+            elif 0 <= row < len(snap):
+                col = snap[row]
+            else:
+                col = None
+            col_txt = f"column={col}" if col is not None and col >= 0 else "column=—"
+            return f"search_row(row={row}) · frame {ordinal} · {col_txt} · {state}"
+        if func == "make_steps":
+            return f"make_steps(n={vals.get('n', getattr(self, 'n', None))}) · {state}"
+        if func == "who_attacks":
+            extra = ""
+            if vals.get("a_row") is not None:
+                extra = f" · a_row={vals['a_row']}, a_col={vals.get('a_col')}"
+            return (f"who_attacks(board, row={vals.get('row')}, "
+                    f"column={vals.get('column')}{extra}) · {state}")
+        if func == "fixed_clash" and vals.get("pair"):
+            pair = vals["pair"]
+            return (f"fixed_clash() · pair=({pair[0] + 1},{pair[1] + 1}) vs "
+                    f"({pair[2] + 1},{pair[3] + 1}) · {state}")
+        title = CODE[func]["title"]
+        if ordinal > 1:
+            title += f" · frame {ordinal}"
+        return f"{title} · {state}"
+
     def _draw_code(self, step, _peek_progress=1.0, _entering_keys=None, _animate_peeks=True):
-        """Draw absent chips, the fixed peek zone, and the large active card."""
+        """PROTOTYPE (ui-alternative): nested recursion frames.
+
+        The root frame sits at the top; each recursive child frame is
+        indented and nested directly under the parent line that called
+        it (with a connector arrow), so the audience always sees where
+        execution currently sits in the stack. Ancestor frames are
+        dimmed windows around their paused call line, with their frozen
+        variables in the header. The deepest (active) frame shows its
+        full code with the executing line highlighted. When the total
+        height exceeds the canvas, the stack is bottom-anchored so the
+        active frame stays visible and ancestors scroll off the top;
+        on backtrack the child simply disappears and the parent (now
+        active, full code) is revealed in place.
+        The animation arguments are kept for caller compatibility and
+        ignored: frames swap instantly, like the old active card.
+        """
         canvas = self.code_canvas
         canvas.delete("all")
         width = max(canvas.winfo_width(), 60)
         height = max(canvas.winfo_height(), 60)
         pad = 8
-        chip_height = 30
-        peek_zone_height = PEEK_H * MAX_PEEKS
-        gap = 6
         left = pad
         right = width - pad
-        peek_top = pad + chip_height + 4
-        peek_bottom = peek_top + peek_zone_height
-        active_top = peek_bottom + gap
-        active_bottom = height - pad
-        active_height = max(80, active_bottom - active_top)
+        chips_bottom = pad + 30
 
-        ancestor_segments, returned_segments, represented = self._peek_list(step)
-        segments = self._fit_peeks(ancestor_segments, returned_segments, peek_zone_height)
-        current_keys = tuple(segment["key"] for segment in segments)
-
-        if _peek_progress == 1.0 and _entering_keys is None:
-            previous_keys = self._prev_keys or ()
-            entering_keys = frozenset(current_keys) - frozenset(previous_keys)
-            if _animate_peeks and entering_keys and self._prev_keys is not None:
-                self._anim_keys = entering_keys
-                self._draw_code(step, _peek_progress=0.0,
-                                     _entering_keys=entering_keys, _animate_peeks=False)
-                self._anim_id = canvas.after(
-                    ANIM_MS, lambda: self._anim_step(1))
-                return
-            entering_keys = frozenset()
-        else:
-            entering_keys = _entering_keys or frozenset()
-
-        tone_colour = (TONE_COLOURS[step["tone"]] if step.get("tone")
-                       else ACTIVE_ARROW_COL)
-        hl_set = set(step.get("lines") or [])
-
-        # Fixed active-code size for every function/step at this window size.
-        # Logical lines are wrapped dynamically to the card width, so the
-        # fit test counts rendered sub-rows at each candidate size.
         def char_width(font_size):
-            # Average lowercase advance: TkFixedFont may be substituted by a
-            # proportional font, for which measuring "M" overestimates code.
             try:
                 sample = "abcdefghijklmnopqrstuvwxyz"
                 measured = int(canvas.tk.call("font", "measure", ("TkFixedFont", font_size), sample))
@@ -1181,207 +1405,329 @@ class QueensGUI:
                 linespace = int(font_size * 1.55)
             return linespace + 2
 
-        def wrapped_row_count(func, font_size):
-            available_chars = max(12, int((right - left - 70) / char_width(font_size)))
-            total = 0
-            for logical_row in self._code_rows(func):
-                width = max(10, available_chars - logical_row["indent"])
-                total += max(1, len(textwrap.wrap(logical_row["text"], width=width,
-                                                   break_long_words=False, break_on_hyphens=False)))
-            return total
-
-        code_font_size = FONT_MIN
-        code_line_spacing = line_spacing_for(code_font_size)
-        chosen_size = None
-        for size in range(FONT_MAX, FONT_MIN - 1, -1):
-            spacing = line_spacing_for(size)
-            header_reserve = spacing + 38
-            max_wrapped_rows = max(wrapped_row_count(name, size) for name in CODE)
-            if header_reserve + max_wrapped_rows * spacing + 6 <= active_height:
-                chosen_size = size
-                code_line_spacing = spacing
-                break
-        if chosen_size is None and self.main_window.winfo_height() < 830:
-            # Below the target window, degrade font size (with correct line
-            # spacing) rather than overlapping glyphs.
-            for size in range(FONT_MIN - 1, 7, -1):
-                spacing = line_spacing_for(size)
-                header_reserve = spacing + 38
-                max_wrapped_rows = max(wrapped_row_count(name, size) for name in CODE)
-                if header_reserve + max_wrapped_rows * spacing + 6 <= active_height:
-                    chosen_size = size
-                    code_font_size = size
-                    code_line_spacing = spacing
-                    break
-        if chosen_size is None:
-            header_reserve = line_spacing_for(code_font_size) + 38
-            max_wrapped_rows = max(wrapped_row_count(name, code_font_size) for name in CODE)
-            code_line_spacing = max(10, (active_height - header_reserve - 6) // max_wrapped_rows)
+        # Fixed code size for this window size (nested view scrolls
+        # instead of shrinking below the readable minimum).
+        win_h = self.main_window.winfo_height()
+        if win_h >= 1150:
+            code_font_size = 16
+        elif win_h >= 1000:
+            code_font_size = 14
+        elif win_h >= 760:
+            code_font_size = FONT_MIN
+        elif win_h >= 650:
+            code_font_size = 10
         else:
-            code_font_size = chosen_size
-        char_width_pixels = char_width(code_font_size)
+            code_font_size = 9
+        spacing = line_spacing_for(code_font_size)
+        char_w = char_width(code_font_size)
+        header_h = spacing + 10
+        tone_colour = (TONE_COLOURS[step["tone"]] if step.get("tone")
+                       else ACTIVE_ARROW_COL)
+        hl_set = set(step.get("lines") or [])
 
-        # --- absent-function chips (fixed header row) ---
-        absent_functions = [name for name in sorted(CODE, key=lambda n: FUNC_ORDER[n])
-                            if name not in represented]
-        chip_x = left
-        for func in absent_functions:
-            if self.viewing == func:
-                state = "inspecting"
-            elif func in SETUP_ONLY:
-                state = "setup"
-            else:
-                state = "idle"
-            chip_text = f"{self._short_name(func)} · {state}"
-            chip_width = min(right - chip_x, text_width(chip_text, 10) + 18)
-            if chip_width < 70:
-                break
-            is_inspected = self.viewing == func
-            manual_tag = self._tag(func, 1, "absent")
-            canvas.create_rectangle(
-                chip_x, pad, chip_x + chip_width, pad + 24,
-                fill="#ffe8cc" if is_inspected else (SETUP_FILL if func in SETUP_ONLY else "white"),
-                outline="#f08c00" if is_inspected else "#adb5bd", width=2 if is_inspected else 1,
-                tags=(manual_tag,))
-            canvas.create_text(
-                chip_x + chip_width / 2, pad + 12, text=chip_text, anchor="center",
-                font=("TkFixedFont", 10, "bold" if is_inspected else "normal"),
-                fill="#212529", tags=(manual_tag,))
-            chip_x += chip_width + 6
+        def wrapped_for(logical_rows, frame_left):
+            available = max(12, int((right - frame_left - 64) / char_w))
+            out = []
+            for logical_row in logical_rows:
+                wrap_width = max(10, available - logical_row["indent"])
+                subs = textwrap.wrap(logical_row["text"], width=wrap_width,
+                                     break_long_words=False, break_on_hyphens=False) or [""]
+                out.append((logical_row, subs))
+            return out
 
-        # --- peek strips, bottom-up so entering strips emerge from behind ---
-        hl_by_func = {}
-        for func, line_number in hl_set:
-            hl_by_func.setdefault(func, []).append(line_number)
-        y_cursor = peek_bottom
-        for segment in reversed(segments):
-            segment_height = self._peek_h(segment)
-            segment_top = y_cursor - segment_height
-            offset = (1.0 - _peek_progress) * segment_height if segment["key"] in entering_keys else 0
-            draw_top = segment_top + offset
-            manual_tag = self._tag(segment["function"], segment["ordinal"], segment["kind"])
-            is_returned = segment["kind"] == "returned"
-            canvas.create_rectangle(
-                left, draw_top, right, draw_top + segment_height,
-                fill="#fff3bf" if is_returned else "white",
-                outline=tone_colour if is_returned else "#868e96",
-                width=2 if is_returned else 1, dash=(4, 2) if segment["kind"] == "compressed" else None,
-                tags=(manual_tag,))
-            canvas.create_text(
-                left + 8, draw_top + 3, text=segment["title"], anchor="nw",
-                font=("TkFixedFont", 11, "bold"), fill="#212529", tags=(manual_tag,))
-            logical_by_start = {row["start"]: row for row in self._code_rows(segment["function"])}
-            for snippet_index, line_number in enumerate(segment.get("snippet_lines") or []):
-                logical_row = logical_by_start.get(line_number)
-                if logical_row is None:
-                    continue
-                line_top = draw_top + 20 + snippet_index * SNIPPET_LH
-                code_text = logical_row["text"]
-                available_chars = max(12, int((right - left - 70) / char_width(10)))
-                display_text = (code_text if len(code_text) <= available_chars
-                                else code_text[:available_chars - 1].rstrip() + "…")
+        # --- absent-function chips (same header row behaviour as before) ---
+        # Drawn via draw_chips() at the end of each path, so a
+        # bottom-anchored deep stack cannot paint over the chips.
+        def draw_chips():
+            _, _, represented = self._peek_list(step)
+            absent_functions = [name for name in sorted(CODE, key=lambda n: FUNC_ORDER[n])
+                                if name not in represented]
+            chip_x = left
+            for func in absent_functions:
+                if self.viewing == func:
+                    state = "inspecting"
+                elif func in SETUP_ONLY:
+                    state = "setup"
+                else:
+                    state = "idle"
+                chip_text = f"{self._short_name(func)} · {state}"
+                chip_width = min(right - chip_x, text_width(chip_text, 10) + 18)
+                if chip_width < 70:
+                    break
+                is_inspected = self.viewing == func
+                manual_tag = self._tag(func, 1, "absent")
+                canvas.create_rectangle(
+                    chip_x, pad, chip_x + chip_width, pad + 24,
+                    fill="#ffe8cc" if is_inspected else (SETUP_FILL if func in SETUP_ONLY else "white"),
+                    outline="#f08c00" if is_inspected else "#adb5bd", width=2 if is_inspected else 1,
+                    tags=(manual_tag,))
                 canvas.create_text(
-                    left + 10, line_top, text=str(line_number), anchor="nw",
-                    font=("TkFixedFont", 9), fill="#868e96", tags=(manual_tag,))
-                canvas.create_text(
-                    left + 44 + logical_row["indent"] * char_width(10), line_top, text=display_text,
-                    anchor="nw", font=("TkFixedFont", 10), fill="#212529", tags=(manual_tag,))
-            remaining = segment.get("highlighted_count", 0) - len(segment.get("snippet_lines") or [])
-            if remaining > 0:
-                canvas.create_text(
-                    right - 10, draw_top + 20, text=f"⋯ +{remaining}", anchor="ne",
-                    font=("TkFixedFont", 10), fill="#868e96", tags=(manual_tag,))
-            y_cursor = segment_top
+                    chip_x + chip_width / 2, pad + 12, text=chip_text, anchor="center",
+                    font=("TkFixedFont", 10, "bold" if is_inspected else "normal"),
+                    fill="#212529", tags=(manual_tag,))
+                chip_x += chip_width + 6
 
-        # --- one large active/inspected function card, fixed geometry ---
-        responsible = step.get("func")
+        # --- manual inspection: one full function card, as before ---
         if self.viewing is not None:
             front_function = self.viewing
             front_ordinal = self.view_ord or 1
-        else:
-            front_function = responsible
-            front_ordinal = (step.get("depth") or 1) if responsible == "search_row" else 1
-        is_inspecting = self.viewing is not None
-        card_outline = "#f08c00" if is_inspecting else tone_colour
-        if not is_inspecting:
-            canvas.create_rectangle(left - 3, active_top - 3, right + 3, active_bottom + 3,
-                                    outline=card_outline, width=3, fill="")
-        canvas.create_rectangle(left, active_top, right, active_bottom,
-                                outline=card_outline, width=3 if is_inspecting else 2, fill="white")
-
-        title = CODE[front_function]["title"]
-        if front_function == "search_row" and front_ordinal > 1:
-            title += f" · frame {front_ordinal}"
-        title_id = canvas.create_text(
-            left + 10, active_top + 6, text=title, anchor="nw",
-            font=("TkFixedFont", code_font_size, "bold"), fill="#212529")
-        if front_function in SETUP_ONLY and is_inspecting:
-            canvas.create_text(
-                right - 10, active_top + 8, text="setup · Load only", anchor="ne",
-                font=("TkFixedFont", 9), fill="#868e96")
-
-        code_top = active_top + 6 + code_line_spacing + 2
-        if is_inspecting:
-            banner_top = code_top
-            canvas.create_rectangle(
-                left + 6, banner_top, right - 6, banner_top + 20,
-                fill="#ffe8cc", outline="#f08c00", width=1)
+            card_top = chips_bottom + 2
+            card_bottom = height - pad
+            card_height = max(80, card_bottom - card_top)
+            fit_size, fit_spacing = FONT_MIN, line_spacing_for(FONT_MIN)
+            for size in range(FONT_MAX, 7, -1):
+                sp = line_spacing_for(size)
+                cw = char_width(size)
+                avail = max(12, int((right - left - 64) / cw))
+                rows = 0
+                for logical_row in self._code_rows(front_function):
+                    wrap_width = max(10, avail - logical_row["indent"])
+                    rows += max(1, len(textwrap.wrap(logical_row["text"], width=wrap_width,
+                                                     break_long_words=False, break_on_hyphens=False)))
+                if sp + 62 + rows * sp + 6 <= card_height:
+                    fit_size, fit_spacing = size, sp
+                    break
+            fit_w = char_width(fit_size)
+            canvas.create_rectangle(left, card_top, right, card_bottom,
+                                    outline="#f08c00", width=3, fill="white")
+            title = CODE[front_function]["title"]
+            if front_function == "search_row" and front_ordinal > 1:
+                title += f" · frame {front_ordinal}"
+            canvas.create_text(left + 10, card_top + 6, text=title, anchor="nw",
+                               font=("TkFixedFont", fit_size, "bold"), fill="#212529")
+            banner_top = card_top + 6 + fit_spacing + 2
+            canvas.create_rectangle(left + 6, banner_top, right - 6, banner_top + 20,
+                                    fill="#ffe8cc", outline="#f08c00", width=1)
             canvas.create_text(
                 left + 12, banner_top + 3,
                 text=(f"Inspecting {self._short_name(front_function)}() · frame {front_ordinal} "
                       f"· not executing — Esc returns to live step"),
                 anchor="nw", font=("TkFixedFont", 10, "bold"), fill="#7a3b00")
             code_top = banner_top + 24
-
-        arrow = tuple(step["arrow"]) if step.get("arrow") else None
-        if arrow and not is_inspecting:
-            arrow_text = (f"{self._short_name(arrow[0])} → "
-                          f"{self._short_name(arrow[1])} · {arrow[2]}")
-            arrow_width = text_width(arrow_text, 10, True) + 36
-            title_bounds = canvas.bbox(title_id) or (left, active_top, left + 10, active_top)
-            arrow_left = max(title_bounds[2] + 12, right - 10 - arrow_width)
-            canvas.create_rectangle(arrow_left, active_top + 5, arrow_left + arrow_width, active_top + 27,
-                                    fill=tone_colour, outline="")
-            canvas.create_text(arrow_left + arrow_width / 2, active_top + 16, text=arrow_text,
-                               anchor="center", font=("TkFixedFont", 10, "bold"), fill="white")
-
-        canvas.create_line(left + 6, code_top - 3, right - 6, code_top - 3, fill="#dee2e6", width=1)
-        draw_row_i = 0
-        available_chars = max(12, int((right - left - 70) / char_width_pixels))
-        rows_overflowed = False
-        for logical_row in self._code_rows(front_function):
-            if rows_overflowed:
-                break
-            wrap_width = max(10, available_chars - logical_row["indent"])
-            sub_texts = textwrap.wrap(logical_row["text"], width=wrap_width,
-                                      break_long_words=False, break_on_hyphens=False) or [""]
-            is_highlighted = any((front_function, number) in hl_set
-                                 for number in logical_row["numbers"])
-            for sub_index, sub_text in enumerate(sub_texts):
-                current_line_top = code_top + draw_row_i * code_line_spacing
-                draw_row_i += 1
-                if current_line_top + code_line_spacing > active_bottom - 2:
-                    rows_overflowed = True
-                    break
-                if is_highlighted:
-                    canvas.create_rectangle(left + 4, current_line_top - 2, right - 4,
-                                            current_line_top + code_line_spacing - 2,
-                                            fill=HL_COLOUR, outline="")
-                for indent_level in range(1, logical_row["indent"] // 2 + 1):
-                    indent_guide_x = left + 36 + indent_level * 2 * char_width_pixels - 3
-                    canvas.create_line(indent_guide_x, current_line_top - 2,
-                                       indent_guide_x, current_line_top + code_line_spacing - 2,
-                                       fill="#ced4da", width=1)
-                if sub_index == 0:
-                    canvas.create_text(left + 10, current_line_top, text=str(logical_row["start"]), anchor="nw",
-                                       font=("TkFixedFont", max(9, code_font_size - 2)), fill="#868e96")
-                canvas.create_text(left + 36 + logical_row["indent"] * char_width_pixels, current_line_top,
-                                   text=sub_text, anchor="nw",
-                                   font=("TkFixedFont", code_font_size), fill="#212529")
-
-        if _peek_progress == 1.0:
-            self._prev_keys = current_keys
+            y = code_top
+            for logical_row, subs in wrapped_for(self._code_rows(front_function), left):
+                is_hl = any((front_function, number) in hl_set for number in logical_row["numbers"])
+                for sub_index, sub_text in enumerate(subs):
+                    if y + fit_spacing > card_bottom - 2:
+                        break
+                    if is_hl:
+                        canvas.create_rectangle(left + 4, y - 2, right - 4, y + fit_spacing - 2,
+                                                fill=HL_COLOUR, outline="")
+                    if sub_index == 0:
+                        canvas.create_text(left + 10, y, text=str(logical_row["start"]), anchor="nw",
+                                           font=("TkFixedFont", max(9, fit_size - 2)), fill="#868e96")
+                    canvas.create_text(left + 36 + logical_row["indent"] * fit_w, y, text=sub_text,
+                                       anchor="nw", font=("TkFixedFont", fit_size), fill="#212529")
+                    y += fit_spacing
+            draw_chips()
             self._anim_id = None
+            return
+
+        # --- live nested frames ---
+        chain = self._frame_chain(step)
+        if not chain:
+            return
+        indent_step = 26
+        child_gap = 10
+        # Inline explanation for the active frame's highlighted line(s):
+        # shown beside the line itself (or just under it when the code
+        # leaves no room), so the audience never looks away from the code.
+        ann_text = (step.get("why") or "").strip()
+        ann_font_size = 11 if code_font_size >= 12 else max(9, code_font_size - 1)
+        ann_spacing = line_spacing_for(ann_font_size)
+        ann_char_w = char_width(ann_font_size)
+        frames = []
+        for index, (func, ordinal) in enumerate(chain):
+            is_active = index == len(chain) - 1
+            child_func = chain[index + 1][0] if not is_active else None
+            logical = self._code_rows(func)
+            paused_row = None
+            if is_active:
+                shown = logical
+            else:
+                paused = self._paused_line(func, ordinal, child_func, step)
+                paused_idx = 0
+                for j, logical_row in enumerate(logical):
+                    if paused in logical_row["numbers"]:
+                        paused_idx = j
+                        break
+                start_idx = max(0, paused_idx - 1)
+                shown = logical[start_idx:paused_idx + 1]
+                paused_row = shown[-1]
+            frame_left = left + index * indent_step
+            wrapped = wrapped_for(shown, frame_left)
+            row_count = sum(len(subs) for _, subs in wrapped)
+            ann = None
+            if is_active and ann_text:
+                hl_idx = [j for j, (lr, _subs) in enumerate(wrapped)
+                          if any((func, number) in hl_set for number in lr["numbers"])]
+                wrap_kw = dict(initial_indent="↳ ", subsequent_indent="  ",
+                               break_long_words=False, break_on_hyphens=False)
+                if hl_idx:
+                    first_hl, last_hl = hl_idx[0], hl_idx[-1]
+                    hl_subrows = sum(len(wrapped[j][1]) for j in hl_idx)
+                    code_end_rel = 0
+                    for j in hl_idx:
+                        lr, subs = wrapped[j]
+                        for sub_text in subs:
+                            code_end_rel = max(code_end_rel, 36 + lr["indent"] * char_w
+                                               + text_width(sub_text, code_font_size))
+                    ann_x_rel = code_end_rel + 28
+                    avail_w = (right - frame_left) - ann_x_rel - 14
+                    if avail_w >= 300:
+                        ann_lines = textwrap.wrap(
+                            ann_text, width=max(20, int(avail_w / ann_char_w)), **wrap_kw) or [ann_text]
+                        ann = {"mode": "beside", "lines": ann_lines, "x_rel": ann_x_rel,
+                               "extra_h": max(0, len(ann_lines) * ann_spacing - hl_subrows * spacing),
+                               "insert_after": last_hl}
+                    else:
+                        ann_x_rel = 36 + wrapped[first_hl][0]["indent"] * char_w
+                        below_w = (right - frame_left) - ann_x_rel - 14
+                        ann_lines = textwrap.wrap(
+                            ann_text, width=max(20, int(below_w / ann_char_w)), **wrap_kw) or [ann_text]
+                        ann = {"mode": "below", "lines": ann_lines, "x_rel": ann_x_rel,
+                               "extra_h": len(ann_lines) * ann_spacing, "insert_after": last_hl}
+                else:
+                    below_w = (right - frame_left) - 36 - 14
+                    ann_lines = textwrap.wrap(
+                        ann_text, width=max(20, int(below_w / ann_char_w)), **wrap_kw) or [ann_text]
+                    ann = {"mode": "below", "lines": ann_lines, "x_rel": 36,
+                           "extra_h": len(ann_lines) * ann_spacing,
+                           "insert_after": len(wrapped) - 1}
+            own_h = header_h + row_count * spacing + (ann["extra_h"] if ann else 0) + 10
+            frames.append({
+                "func": func, "ordinal": ordinal, "is_active": is_active,
+                "child_func": child_func, "left": frame_left, "wrapped": wrapped,
+                "paused_row": paused_row, "own_h": own_h, "ann": ann,
+                "header": self._frame_header(func, ordinal, is_active, child_func, step),
+                "paused_y": None,
+            })
+        # Total height per frame includes everything nested inside it.
+        total = 0
+        for frame in reversed(frames):
+            frame["total_h"] = frame["own_h"] + (total + child_gap if total else 0)
+            total = frame["total_h"]
+        area_top = chips_bottom + 2
+        area_bottom = height - pad
+        # Bottom-anchor when the stack overflows, so the active frame
+        # (deepest, at the bottom) always stays in view.
+        y = area_bottom - total if total > area_bottom - area_top else area_top
+        for frame in frames:
+            frame["top"] = y
+            y += frame["own_h"] + child_gap
+
+        # Frame boxes first, outermost -> innermost (containment nesting).
+        for frame in frames:
+            tag = self._tag(frame["func"], frame["ordinal"], "frame")
+            frame["tag"] = tag
+            if frame["is_active"]:
+                fill, outline, width = "white", tone_colour, 3
+            else:
+                fill, outline, width = "#f8f9fa", "#adb5bd", 1
+            # Clip scrolled-off tops at the stack area (below the chips).
+            draw_top = max(frame["top"], area_top)
+            canvas.create_rectangle(frame["left"], draw_top, right,
+                                    frame["top"] + frame["total_h"],
+                                    fill=fill, outline=outline, width=width, tags=(tag,))
+
+        # Headers, code lines, paused-line markers.
+        for frame in frames:
+            func = frame["func"]
+            tag = frame["tag"]
+            header_size = code_font_size if frame["is_active"] else max(10, code_font_size - 1)
+            if frame["top"] + 5 >= area_top:
+                canvas.create_text(
+                    frame["left"] + 10, frame["top"] + 5, text=frame["header"], anchor="nw",
+                    font=("TkFixedFont", header_size, "bold"),
+                    fill="#212529" if frame["is_active"] else "#495057", tags=(tag,))
+            line_y = frame["top"] + header_h + 2
+            ann_first_hl_y = None
+            ann_insert_y = None
+            for logical_index, (logical_row, subs) in enumerate(frame["wrapped"]):
+                is_paused = frame["paused_row"] is logical_row
+                is_hl = frame["is_active"] and any(
+                    (func, number) in hl_set for number in logical_row["numbers"])
+                if is_hl and ann_first_hl_y is None:
+                    ann_first_hl_y = line_y
+                for sub_index, sub_text in enumerate(subs):
+                    if sub_index == 0 and is_paused:
+                        frame["paused_y"] = line_y
+                    if line_y >= area_top:
+                        if is_hl:
+                            canvas.create_rectangle(frame["left"] + 4, line_y - 2, right - 4,
+                                                    line_y + spacing - 2, fill=HL_COLOUR, outline="",
+                                                    tags=(tag,))
+                        elif is_paused:
+                            canvas.create_rectangle(frame["left"] + 4, line_y - 2, right - 4,
+                                                    line_y + spacing - 2, fill=WATCH_CHANGED, outline="",
+                                                    tags=(tag,))
+                        for indent_level in range(1, logical_row["indent"] // 2 + 1):
+                            guide_x = frame["left"] + 36 + indent_level * 2 * char_w - 3
+                            canvas.create_line(guide_x, line_y - 2, guide_x, line_y + spacing - 2,
+                                               fill="#ced4da", width=1)
+                        if sub_index == 0:
+                            canvas.create_text(frame["left"] + 10, line_y, text=str(logical_row["start"]),
+                                               anchor="nw", font=("TkFixedFont", max(9, code_font_size - 2)),
+                                               fill="#868e96", tags=(tag,))
+                        canvas.create_text(
+                            frame["left"] + 36 + logical_row["indent"] * char_w, line_y,
+                            text=sub_text, anchor="nw",
+                            font=("TkFixedFont", code_font_size, "bold" if is_paused else "normal"),
+                            fill="#212529" if (frame["is_active"] or is_paused) else "#495057",
+                            tags=(tag,))
+                    line_y += spacing
+                if frame["ann"] and logical_index == frame["ann"]["insert_after"]:
+                    ann_insert_y = line_y
+                    line_y += frame["ann"]["extra_h"]
+            if (frame["paused_row"] is not None and frame["child_func"]
+                    and frame["paused_y"] is not None and frame["paused_y"] >= area_top):
+                canvas.create_text(
+                    right - 10, frame["paused_y"], anchor="ne",
+                    text=f"|| paused ↓ {self._short_name(frame['child_func'])}()",
+                    font=("TkFixedFont", 9, "bold"), fill="#868e96", tags=(tag,))
+            # Inline explanation beside (or under) the highlighted line(s).
+            ann = frame["ann"]
+            if ann:
+                if ann["mode"] == "beside":
+                    ay = ann_first_hl_y
+                    if ay is not None and ay >= area_top:
+                        ax = frame["left"] + ann["x_rel"]
+                        canvas.create_rectangle(
+                            ax - 8, ay - 3, right - 6,
+                            ay + len(ann["lines"]) * ann_spacing + 2,
+                            fill="#e7f5ff", outline=tone_colour, width=1, tags=(tag,))
+                        for ann_index, ann_line in enumerate(ann["lines"]):
+                            canvas.create_text(
+                                ax, ay + ann_index * ann_spacing, anchor="nw", text=ann_line,
+                                font=("TkFixedFont", ann_font_size), fill="#212529", tags=(tag,))
+                else:
+                    ay = ann_insert_y
+                    if ay is not None and ay >= area_top:
+                        ax = frame["left"] + ann["x_rel"]
+                        canvas.create_rectangle(
+                            ax - 10, ay - 2, ax - 6, ay + len(ann["lines"]) * ann_spacing - 2,
+                            fill=tone_colour, outline="", tags=(tag,))
+                        for ann_index, ann_line in enumerate(ann["lines"]):
+                            canvas.create_text(
+                                ax, ay + ann_index * ann_spacing, anchor="nw", text=ann_line,
+                                font=("TkFixedFont", ann_font_size), fill="#343a40", tags=(tag,))
+
+        # Connector arrows from each paused call line down to its child.
+        for index in range(1, len(frames)):
+            parent = frames[index - 1]
+            child = frames[index]
+            if parent["paused_y"] is None:
+                continue
+            arrow_x = child["left"] - indent_step // 2
+            start_y = parent["paused_y"] + spacing // 2
+            end_y = child["top"] - 1
+            if start_y < area_top:
+                continue
+            canvas.create_line(arrow_x, start_y, arrow_x, end_y, fill="#868e96", width=2)
+            canvas.create_polygon(arrow_x - 4, end_y - 6, arrow_x + 4, end_y - 6, arrow_x, end_y,
+                                  fill="#868e96", outline="")
+        draw_chips()
+        self._anim_id = None
 
     def _watch_text(self, step):
         """Turn one step's frozen vals into watch-panel text.
