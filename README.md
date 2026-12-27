@@ -167,12 +167,18 @@ wall-aware truth). `+N` badge = new streets that viewer would add;
 **green ring = winner**, grey = the rest; **yellow dashed = the blind cell** they fight over.
 **Panel:** nested recursion frames, as in the theory GUI — each live
 frame is an indented box under the parent line that called it (paused
-at the sort line 13 or the recurse line 16), with its frozen `chosen` /
-blind count in the header; the active frame shows its whole curated
-code with exactly one line highlighted, stepping line by line through
-`trace` / `search` / `rank`. Absent functions are header chips. Click a
+at the sort line 28 or the recurse line 31), with its frozen `chosen` /
+blind count in the header; the active frame shows all of its real
+algorithmic code with exactly one line highlighted, stepping line by
+line through `trace` / `search` / `rank`. Functions outside the call
+path are wrapping header chips — including the helpers that run
+silently at Load (`get_walls`/`get_streets`, `sees`/`blocked`/
+`line_hits_box`, `covered_by`, `greedy`/`min_cams`), whose full bodies
+are display-only boxes (no tape steps of their own). Click a
 frame/chip or press `F`/`Shift+F` to front a function; `Esc` returns to
-the live step. The explanation sits inline beside the highlighted line.
+the live step. Tall stacks and tall inspection cards scroll (panel
+scrollbar / mouse wheel); playback auto-follows the executing line.
+The explanation sits inline beside the highlighted line.
 **Variables (live watch):** directly below the nested panel, two blocks —
 **Globals** (trace-scope variables shared by every frame: `k / L / U`,
 pillars/R, walls/streets, pillar cover $, the `chosen` trail + `on map`,
@@ -291,22 +297,25 @@ For `k` in L..U (`need = k − pillars`):
 
 **`trace()` — the same search, narrated line by line.** Identical DFS, but
 it records **one step per executed displayed line** in `trace` / `search` /
-`rank` (bound prep and per-frame blind/slots computation run silently
-between steps). The sort step (search line 13) carries
+`rank` (bound prep — `most_one`/`blind_start`/`L`/`greedy_sites`/`U` —
+is shown in the `trace` box at lines 15–19 but still runs silently
+between steps; per-frame prep — `blind`, `slots`, `unused`, the
+`best_new` scan updates and `spent` — is displayed and stepped). The
+sort step (search line 28) carries
 `ranked = [(site, +new, $cost), …]` best-first plus the blind `first_blind` —
 the GUI draws this as `+N` badges (green ring = winner, grey = rest, yellow
 dashed = the blind cell). Per branch: first-blind check, coverage/cost
 prune checks, mount, recurse, unmount, finished layouts compared to the
 best at that moment (`$10 new best` / `$12 pricier` / `$10 tied`), failed-k
 summaries (`k=3 impossible (7 branches)`), and a final optimal step.
-R=2 defaults → 1918 steps.
+R=2 defaults → 3537 steps.
 
 **`CctvGUI` — the replay.** `reload()` parses pillars + R, rebuilds the
 coverage cache, builds the trace once. `_draw_board()` tints green/red from
 `covered_by()`, stamps W1/P3/FIX ovals, halos the R-disc, and rings the race.
 `_render()` = board + nested-frame panel (active frame with one yellow
 line and its explanation beside it, ancestor frames paused at their call
-lines above/around it, absent-function chips) + variables block below the
+lines above/around it, absent-function chips in wrapping header rows) + variables block below the
 panel + status. Same 7 buttons plus `F`/`Shift+F`/`Esc` manual inspection;
 **Another solution** hops `sols` 1 → 2 → 3 → wraps.
 

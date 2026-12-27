@@ -16,13 +16,17 @@ Right side: PROTOTYPE nested recursion frames (ui-alternative branch).
             execution sits in the stack. Ancestor frames show a dimmed
             window around their paused call line with their frozen
             variables in the header (|| waiting); the active frame shows
-            its whole (curated) real code with the executing line
+            all of its real (algorithmic) code with the executing line
             highlighted yellow, one line at a time. When the stack
-            outgrows the panel it bottom-anchors on the active frame,
-            and backtracking simply reveals the parent in place.
-            Functions absent from the call path sit in a chip header
-            row. Click a frame/chip (or press F / Shift+F) to front a
-            function for inspection; Esc returns to the live step.
+            outgrows the panel it scrolls (scrollbar / mouse wheel on
+            the code panel); playback auto-follows the executing
+            line, and backtracking reveals the parent in place.
+            Functions absent from the call path -- including the
+            helpers that run silently at Load (get_walls, sees,
+            blocked, line_hits_box, covered_by, greedy, min_cams) --
+            sit in wrapping chip header rows. Click a frame/chip (or
+            press F / Shift+F) to front a function for inspection
+            (tall cards scroll too); Esc returns to the live step.
 Variables:  two live watch blocks below the panel — Globals (the
             trace-scope variables every frame shares: k/L/U, pillars/R,
             walls/streets, pillar cover, the chosen trail, best layout
@@ -36,7 +40,7 @@ Explanation:  shown inline beside the highlighted line itself (or just
             the variables block (k / blind / best / branches); the race
             winner is also named in the status line on sort steps.
 
-On the sort step (search line 13+) the map ranks every camera that could watch
+On the sort step (search line 28) the map ranks every camera that could watch
 the first blind street with +N badges (how many NEW streets each one
 would add; green ring = winner, yellow dashed ring = the blind street
 being fought over). The search still tries every candidate afterwards;
@@ -130,19 +134,25 @@ ANIM_MS = 30
 ANIM_STEPS = 8
 
 
-# The six CCTV functions shown as nested frames/chips. These are the functions that
-# actually produce the playback tape in trace(); NOT every
-# function in cctv_scenario.py: best_cover (+ its duplicate search) is
-# used by demo/experiment but never by this GUI, draw_map is
-# terminal-only, and trivial/plumbing helpers (get_walls,
-# get_streets, covered_by, the bounds calls, the geometry internals
-# sees/blocked/line_hits_box) appear as named lines
-# inside the box of the function that calls them. Lines are real code
-# copied from cctv_scenario.py: only the lines that matter for the search
-# are shown, long lines are wrapped onto a continuation row, and the
-# indent is compressed to 2 spaces per level so the code fits the boxes.
-# Lines are locally numbered from 1 per box. Each
-# trace step records "func"/"lines"/"stack"/"arrow"/"depth" for these.
+# The CCTV functions shown as nested frames/chips. Every function
+# that produces the playback tape in trace() is shown with ALL of
+# its algorithmic lines, and the helpers trace() runs silently while
+# loading/precomputing (get_walls/get_streets, the sees/blocked/
+# line_hits_box geometry, covered_by, and the greedy/min_cams
+# bounds) have their own boxes too -- display only: those run once
+# at Load, so they are reached by clicking a chip or pressing F and
+# produce no tape steps of their own.
+# NOT shown: best_cover (+ its duplicate search) and draw_map,
+# which this GUI never uses (demo/experiment/terminal only).
+# Docstrings, comments and tape-recording plumbing (the
+# add_step/emit/watch definitions, cap checks, and the recording
+# sort prep in search()) are omitted; the sort is shown in its
+# clean form as options.sort(key=rank), with rank() below.
+# Lines are real code copied from cctv_scenario.py, long lines are
+# wrapped onto a continuation row, and the indent is compressed to
+# 2 spaces per level so the code fits the boxes. Lines are locally
+# numbered from 1 per box. Each trace step records
+# "func"/"lines"/"stack"/"arrow"/"depth" for the stepped boxes.
 CODE = {
     "read_pillars": {
         "title": "read_pillars(text, grid)",
@@ -151,35 +161,85 @@ CODE = {
             "if not text:",
             "  return set()",
             "walls = get_walls(grid)",
+            "nrows = len(grid)",
+            "ncols = len(grid[0])",
+            "sites = set()",
             "for entry in text.split(\",\"):",
-            "  r_txt, c_txt =",
-            "    entry.split(\":\", 1)",
+            "  entry = entry.strip()",
+            "  if not entry:",
+            "    continue",
+            "  if \":\" not in entry:",
+            "    raise ValueError(f\"bad pillar entry '{entry}', use row:col in 1..{nrows}\")",
+            "  r_txt, c_txt = entry.split(\":\", 1)",
             "  row = int(r_txt.strip()) - 1",
-            "  col = int(c_txt.strip())",
-            "    - 1",
-            "  if (row, col) in",
-            "    walls:",
+            "  col = int(c_txt.strip()) - 1",
+            "  if not (0 <= row < nrows and 0 <= col < ncols):",
+            "    raise ValueError(f\"pillar ({row + 1}:{col + 1}) outside 1..{nrows}\")",
+            "  if (row, col) in walls:",
+            "    raise ValueError(f\"pillar ({row + 1}:{col + 1}) sits inside a building\")",
             "  sites.add((row, col))",
             "return sites",
+        ],
+    },
+    "get_walls": {
+        "title": "get_walls(grid)",
+        "code_lines": [
+            "walls = set()",
+            "for row, line in enumerate(grid):",
+            "  for col, map_character in enumerate(line):",
+            "    if map_character == \"#\":",
+            "      walls.add((row, col))",
+            "return walls",
+        ],
+    },
+    "get_streets": {
+        "title": "get_streets(grid)",
+        "code_lines": [
+            "streets = set()",
+            "for row, line in enumerate(grid):",
+            "  for col, map_character in enumerate(line):",
+            "    if map_character == \".\":",
+            "      streets.add((row, col))",
+            "return streets",
         ],
     },
     "trace": {
         "title": "trace(grid, pillars, cam_range)",
         "code_lines": [
+            "pillars = set(pillars)",
             "walls = get_walls(grid)",
             "streets = get_streets(grid)",
-            "covers = make_covers(",
-            "  streets, walls, cam_range)",
+            "covers = make_covers(streets, walls, cam_range)",
+            "prices = {}",
             "for site in streets:",
-            "  prices[site] = price(",
-            "    site, walls)",
-            "pillar_cover = covered_by(pillars,",
-            "  covers)",
-            "for k in range(",
-            "  L,",
-            "  U + 1):",
-            "search([], set(",
-            "  pillar_cover))",
+            "  prices[site] = price(site, walls)",
+            "pillar_cover = covered_by(pillars, covers)",
+            "pillar_cost = sum(prices[site] for site in pillars)",
+            "steps = []",
+            "branches = 0",
+            "done_count = 0",
+            "best_done = None",
+            "best_done_cost = math.inf",
+            "most_one = max(len(watched) for watched in covers.values())",
+            "blind_start = len(set(streets) - pillar_cover)",
+            "L = max(len(pillars), len(pillars) + min_cams(blind_start, most_one))",
+            "greedy_sites = greedy(streets, walls, covers, pillars)",
+            "U = max(len(greedy_sites), L)",
+            "cut = False",
+            "summary = {\"k\": None, \"best_sites\": None, \"best_cost\": None, \"per_k\": [], \"tries\": 0, \"U\": U, \"L\": L, \"pillars\": sorted(pillars), \"cam_range\": cam_range}",
+            "for k in range(L, U + 1):",
+            "  extra = k - len(pillars)",
+            "  best_k_sites = None",
+            "  best_k_cost = math.inf",
+            "  tries_k = 0",
+            "  search([], set(pillar_cover))",
+            "  summary[\"tries\"] += tries_k",
+            "  found = best_k_sites is not None",
+            "  summary[\"per_k\"].append((k, tries_k, found))",
+            "  if found:",
+            "    summary.update({\"k\": k, \"best_sites\": sorted(set(best_k_sites) | pillars), \"best_cost\": best_k_cost})",
+            "    break",
+            "return steps, cut, summary",
         ],
     },
     "make_covers": {
@@ -208,28 +268,143 @@ CODE = {
             "return POLE_COST",
         ],
     },
+    "sees": {
+        "title": "sees(site, cam_range, walls, streets)",
+        "code_lines": [
+            "if walls is None:",
+            "  walls = get_walls(grid)",
+            "if streets is None:",
+            "  streets = get_streets(grid)",
+            "watched = set()",
+            "row, col = site",
+            "for row2, col2 in streets:",
+            "  distance = math.hypot(row - row2, col - col2)",
+            "  if distance <= cam_range + 1e-9:",
+            "    if not blocked(site, (row2, col2), walls):",
+            "      watched.add((row2, col2))",
+            "return watched",
+        ],
+    },
+    "blocked": {
+        "title": "blocked(cam_sq, target_sq, walls)",
+        "code_lines": [
+            "x1, y1 = cam_sq[1] + 0.5, cam_sq[0] + 0.5",
+            "x2, y2 = target_sq[1] + 0.5, target_sq[0] + 0.5",
+            "for brow, bcol in walls:",
+            "  if line_hits_box(x1, y1, x2, y2, bcol, bcol + 1, brow, brow + 1):",
+            "    return True",
+            "return False",
+        ],
+    },
+    "line_hits_box": {
+        "title": "line_hits_box(x1, y1, x2, y2, xmin, xmax, ymin, ymax)",
+        "code_lines": [
+            "dx = x2 - x1",
+            "dy = y2 - y1",
+            "enter = 0.0",
+            "leave = 1.0",
+            "edges = ((-dx, x1 - xmin), (dx, xmax - x1), (-dy, y1 - ymin), (dy, ymax - y1))",
+            "for rate, dist in edges:",
+            "  if abs(rate) < eps:",
+            "    if dist < 0:",
+            "      return False",
+            "  else:",
+            "    t = dist / rate",
+            "    if rate < 0:",
+            "      if t > leave:",
+            "        return False",
+            "      if t > enter:",
+            "        enter = t",
+            "    else:",
+            "      if t < enter:",
+            "        return False",
+            "      if t < leave:",
+            "        leave = t",
+            "return enter <= leave + eps",
+        ],
+    },
+    "covered_by": {
+        "title": "covered_by(sites, covers)",
+        "code_lines": [
+            "covered = set()",
+            "for site in sites:",
+            "  covered.update(covers.get(site, set()))",
+            "return covered",
+        ],
+    },
+    "greedy": {
+        "title": "greedy(streets, walls, covers, pillars)",
+        "code_lines": [
+            "covered = covered_by(pillars, covers)",
+            "picked = list(pillars)",
+            "while True:",
+            "  blind = set(streets) - covered",
+            "  if not blind:",
+            "    break",
+            "  best_site = None",
+            "  best_new = -1",
+            "  for site in sorted(streets):",
+            "    if site in picked:",
+            "      continue",
+            "    new_n = len(covers[site] - covered)",
+            "    beats_best = new_n > best_new",
+            "    ties_cheaper = (new_n == best_new and best_site is not None and price(site, walls) < price(best_site, walls))",
+            "    if beats_best or ties_cheaper:",
+            "      best_site = site",
+            "      best_new = new_n",
+            "  if best_site is None or best_new <= 0:",
+            "    break",
+            "  picked.append(best_site)",
+            "  covered.update(covers[best_site])",
+            "return picked",
+        ],
+    },
+    "min_cams": {
+        "title": "min_cams(blind_n, most_one)",
+        "code_lines": [
+            "if blind_n <= 0:",
+            "  return 0",
+            "if most_one <= 0:",
+            "  return blind_n",
+            "return (blind_n + most_one - 1) // most_one",
+        ],
+    },
     "search": {
         "title": "search(chosen, covered)",
         "code_lines": [
+            "branches += 1",
+            "tries_k += 1",
+            "blind = set(streets) - covered",
             "if not blind:",
-            "if best_new <= 0 or",
-            "  len(blind) > slots",
-            "    * best_new:",
-            "if spent +",
-            "  slots * WALL_COST >",
-            "    best_k_cost:",
+            "  done_count += 1",
+            "  cost = pillar_cost + sum(prices[site] for site in chosen)",
+            "  full_sites = sorted(set(chosen) | pillars)",
+            "  if cost < best_k_cost:",
+            "    best_k_cost = cost",
+            "    best_k_sites = list(chosen)",
+            "    if cost < best_done_cost:",
+            "      best_done_cost = cost",
+            "      best_done = full_sites",
+            "  return",
+            "slots = extra - len(chosen)",
+            "if slots <= 0: return",
+            "unused = [site for site in streets if site not in chosen and site not in pillars]",
+            "best_new = 0",
+            "for site in unused:",
+            "  new_n = len(covers[site] - covered)",
+            "  if new_n > best_new:",
+            "    best_new = new_n",
+            "if best_new <= 0 or len(blind) > slots * best_new: return",
+            "spent = pillar_cost + sum(prices[site] for site in chosen)",
+            "if spent + slots * WALL_COST > best_k_cost: return",
             "first_blind = sorted(blind)[0]",
-            "options = [site",
-            "  for site in unused",
-            "  if first_blind in covers[",
-            "    site]]",
+            "options = [site for site in unused if first_blind in covers[site]]",
             "options.sort(key=rank)",
             "for site in options:",
             "  chosen.append(site)",
-            "  full = search(",
-            "    chosen, covered",
-            "    | covers[site])",
+            "  full = search(chosen, covered | covers[site])",
             "  chosen.pop()",
+            "return False",
         ],
     },
     "rank": {
@@ -249,27 +424,48 @@ CODE = {
 # Short display name used in the explanation prefix, e.g. "search() > 7 - ...".
 FUNC_NAMES = {
     "read_pillars": "read_pillars()",
+    "get_walls": "get_walls()",
+    "get_streets": "get_streets()",
     "trace": "trace()",
     "make_covers": "make_covers()",
+    "sees": "sees()",
+    "blocked": "blocked()",
+    "line_hits_box": "line_hits_box()",
     "price": "price()",
+    "covered_by": "covered_by()",
+    "greedy": "greedy()",
+    "min_cams": "min_cams()",
     "search": "search()",
     "rank": "rank()",
 }
 
-# These run only while loading/precomputing (before the tape plays), so
-# during playback they stay dimmed/tagged. price also gets a
-# secondary highlight on mount steps ($1/$3 verdict line).
-SETUP_ONLY = {"read_pillars", "make_covers", "price"}
+# Display-only boxes: these run while loading/precomputing (or, for
+# the bounds helpers, once inside trace() before the first search
+# step), so during playback they stay dimmed/tagged and are reached
+# via chips/F inspection rather than as live frames. covered_by is
+# deliberately not here: it also runs throughout playback (inside
+# every recorded step and the map tint), so its chip reads "idle".
+SETUP_ONLY = {"read_pillars", "get_walls", "get_streets", "make_covers",
+              "sees", "blocked", "line_hits_box", "price",
+              "greedy", "min_cams"}
 
 # Stable function order for the absent-function chip rail and for
-# keyboard manual-inspection cycling (values are the old grid positions).
+# keyboard manual-inspection cycling, in rough execution order.
 FUNC_ORDER = {
     "read_pillars": (0, 0),
-    "trace": (0, 1),
-    "make_covers": (0, 2),
-    "price": (1, 0),
-    "search": (1, 1),
-    "rank": (1, 2),
+    "get_walls": (0, 1),
+    "get_streets": (0, 2),
+    "trace": (0, 3),
+    "make_covers": (0, 4),
+    "sees": (0, 5),
+    "blocked": (0, 6),
+    "line_hits_box": (0, 7),
+    "price": (0, 8),
+    "covered_by": (0, 9),
+    "greedy": (0, 10),
+    "min_cams": (0, 11),
+    "search": (0, 12),
+    "rank": (0, 13),
 }
 
 
@@ -370,12 +566,31 @@ class CctvGUI:
         code_frame.pack(fill="both", expand=True)
         self.code_canvas = tk.Canvas(code_frame, highlightthickness=0,
                                    bg=main_window.cget("bg"))
-        self.code_canvas.pack(fill="both", expand=True)
+        self.code_canvas.pack(side="left", fill="both", expand=True)
+        # Scrolling for tall frames / deep stacks: the nested stack is
+        # drawn in virtual coordinates and this scrollbar (plus the
+        # mouse wheel) moves the viewport. Playback auto-follows the
+        # executing line on step changes; a manual scroll is kept
+        # across redraws of the same step (resize, inspection).
+        self.code_scroll_y = 0.0
+        self._code_manual_scroll = False
+        self._scroll_step_idx = None
+        self._insp_key = None
+        self._code_max_scroll = 0
+        self._code_content_h = 0
+        self._code_viewport_h = 0
+        self._code_line_px = 20
+        self.code_scrollbar = ttk.Scrollbar(
+            code_frame, orient="vertical", command=self._on_code_scrollbar)
+        self.code_scrollbar.pack(side="right", fill="y")
         self.code_canvas.bind(
             "<Configure>",
             lambda event: self._render(keep_view=True, animate_peeks=False))
         self.code_canvas.bind("<Button-1>", self._on_click)
         self.code_canvas.bind("<Motion>", self._on_move)
+        self.code_canvas.bind("<MouseWheel>", self._on_code_wheel)
+        self.code_canvas.bind("<Button-4>", self._on_code_wheel)
+        self.code_canvas.bind("<Button-5>", self._on_code_wheel)
 
         # ---- Variable watch: Globals block + This-frame block ----
         # Three stable columns per block. Globals are the trace()-
@@ -510,7 +725,38 @@ class CctvGUI:
             self.show_race_var.get())
         self.step_i = 0
         self._prev_keys = None
+        self.code_scroll_y = 0.0
+        self._code_manual_scroll = False
+        self._scroll_step_idx = None
+        self._insp_key = None
         self._render(animate_peeks=False)
+        # At startup the canvas may not have its real size yet when
+        # reload() first renders, which can leave step 0 scrolled
+        # part-way. Once layout settles, reset the scroll to the top.
+        try:
+            self.main_window.after_idle(self._reset_code_scroll)
+        except Exception:
+            pass
+
+    def _reset_code_scroll(self, retries=0):
+        """Scroll the code panel back to the top and redraw live.
+
+        Retries briefly until the canvas has its real (mapped) size:
+        rendering before that would just re-scroll from the tiny
+        initial viewport.
+        """
+        if (retries < 40
+                and (self.code_canvas.winfo_width() < 200
+                     or self.code_canvas.winfo_height() < 200)):
+            self.main_window.after(
+                50, lambda: self._reset_code_scroll(retries + 1))
+            return
+        self.code_scroll_y = 0.0
+        self._code_manual_scroll = False
+        self._scroll_step_idx = None
+        self._insp_key = None
+        if self.steps:
+            self._render(animate_peeks=False)
 
     # ----- drawing the street map on the canvas -----
     def _draw_board(self):
@@ -896,6 +1142,10 @@ class CctvGUI:
         self.viewing = None
         self.view_ord = None
         self.view_kind = None
+        # Back to the live step: drop any inspection scroll so the
+        # live auto-follow re-engages on the executing line.
+        self._code_manual_scroll = False
+        self._insp_key = None
         self._stop_anim()
         self._draw_code(self.steps[self.step_i], _animate_peeks=False)
 
@@ -965,6 +1215,48 @@ class CctvGUI:
                 break
         self.code_canvas.config(cursor=cursor)
 
+    def _redraw_code(self):
+        """Redraw just the code panel at the current scroll offset."""
+        if self.steps:
+            self._draw_code(self.steps[self.step_i], _animate_peeks=False)
+
+    def _apply_code_scroll(self, target_y):
+        """Clamp + store a manual scroll offset, then redraw."""
+        self._stop_anim()
+        self.code_scroll_y = max(0.0, min(self._code_max_scroll, target_y))
+        self._code_manual_scroll = True
+        self._redraw_code()
+
+    def _on_code_scrollbar(self, *args):
+        """Scrollbar drags/arrow clicks: move the code viewport."""
+        if not args:
+            return
+        if args[0] == "moveto":
+            self._apply_code_scroll(float(args[1]) * self._code_content_h)
+        elif args[0] == "scroll":
+            delta = int(args[1])
+            step_px = (max(20.0, self._code_viewport_h * 0.9)
+                       if len(args) > 2 and args[2] == "pages"
+                       else self._code_line_px)
+            self._apply_code_scroll(self.code_scroll_y + delta * step_px)
+
+    def _on_code_wheel(self, event):
+        """Mouse wheel over the code panel: scroll three lines a notch."""
+        if not self.steps:
+            return
+        num = getattr(event, "num", 0)
+        if num == 4:
+            units = -3
+        elif num == 5:
+            units = 3
+        elif getattr(event, "delta", 0):
+            clicks = max(1, abs(int(event.delta)) // 120)
+            units = (-3 if event.delta > 0 else 3) * clicks
+        else:
+            return
+        self._apply_code_scroll(self.code_scroll_y + units * self._code_line_px)
+        return "break"
+
     # ----- prototype nested-recursion view (ui-alternative branch) -----
 
     def _frame_chain(self, step):
@@ -979,11 +1271,11 @@ class CctvGUI:
     def _paused_line(self, func, ordinal, child_func, step):
         """Display row where this waiting frame is paused (its call line)."""
         if func == "trace":
-            return 13
+            return 27
         if func == "search":
             if child_func == "rank":
-                return 13
-            return 16
+                return 28
+            return 31
         for line_func, line_number in step.get("lines") or []:
             if line_func == func:
                 return line_number
@@ -1045,9 +1337,9 @@ class CctvGUI:
         dimmed windows around their paused call line, with their frozen
         variables in the header. The deepest (active) frame shows its
         full code with the executing line highlighted. When the total
-        height exceeds the canvas, the stack is bottom-anchored so the
-        active frame stays visible and ancestors scroll off the top;
-        on backtrack the child simply disappears and the parent (now
+        height exceeds the canvas the stack scrolls (scrollbar/wheel,
+        auto-following the executing line on step changes); on
+        backtrack the child simply disappears and the parent (now
         active, full code) is revealed in place.
         The animation arguments are kept for caller compatibility and
         ignored: frames swap instantly, like the old active card.
@@ -1113,37 +1405,48 @@ class CctvGUI:
                 out.append((logical_row, subs))
             return out
 
-        # --- absent-function chips (same header row behaviour as before) ---
-        # Drawn via draw_chips() at the end of each path, so a
-        # bottom-anchored deep stack cannot paint over the chips.
+        # --- absent-function chips (header rows above the frames) ---
+        # With every helper now boxed, the absent list outgrows one
+        # row, so chips wrap onto as many rows as the panel width
+        # needs; chips_bottom (used by both paths below) accounts
+        # for all of them. Layout is precomputed here, but drawing
+        # still happens via draw_chips() at the end of each path, so
+        # a scrolled deep stack cannot paint over the chips.
+        _, _, represented = self._peek_list(step)
+        chip_layout = []
+        chip_x = left
+        chip_y = pad
+        for func in [name for name in sorted(CODE, key=lambda n: FUNC_ORDER[n])
+                     if name not in represented]:
+            if self.viewing == func:
+                state = "inspecting"
+            elif func in SETUP_ONLY:
+                state = "setup"
+            else:
+                state = "idle"
+            chip_text = f"{self._short_name(func)} · {state}"
+            chip_width = min(right - left, text_width(chip_text, 10) + 18)
+            if chip_x + chip_width > right and chip_x > left:
+                chip_x = left
+                chip_y += 30
+            chip_layout.append((func, chip_x, chip_y, chip_width, chip_text))
+            chip_x += chip_width + 6
+        if chip_layout:
+            chips_bottom = chip_y + 30
+
         def draw_chips():
-            _, _, represented = self._peek_list(step)
-            absent_functions = [name for name in sorted(CODE, key=lambda n: FUNC_ORDER[n])
-                                if name not in represented]
-            chip_x = left
-            for func in absent_functions:
-                if self.viewing == func:
-                    state = "inspecting"
-                elif func in SETUP_ONLY:
-                    state = "setup"
-                else:
-                    state = "idle"
-                chip_text = f"{self._short_name(func)} · {state}"
-                chip_width = min(right - chip_x, text_width(chip_text, 10) + 18)
-                if chip_width < 70:
-                    break
+            for func, chip_x, chip_y, chip_width, chip_text in chip_layout:
                 is_inspected = self.viewing == func
                 manual_tag = self._tag(func, 1, "absent")
                 canvas.create_rectangle(
-                    chip_x, pad, chip_x + chip_width, pad + 24,
+                    chip_x, chip_y, chip_x + chip_width, chip_y + 24,
                     fill="#ffe8cc" if is_inspected else (SETUP_FILL if func in SETUP_ONLY else "white"),
                     outline="#f08c00" if is_inspected else "#adb5bd", width=2 if is_inspected else 1,
                     tags=(manual_tag,))
                 canvas.create_text(
-                    chip_x + chip_width / 2, pad + 12, text=chip_text, anchor="center",
+                    chip_x + chip_width / 2, chip_y + 12, text=chip_text, anchor="center",
                     font=("TkFixedFont", 10, "bold" if is_inspected else "normal"),
                     fill="#212529", tags=(manual_tag,))
-                chip_x += chip_width + 6
 
         # --- manual inspection: one full function card, as before ---
         if self.viewing is not None:
@@ -1182,22 +1485,46 @@ class CctvGUI:
                       f"· not executing — Esc returns to live step"),
                 anchor="nw", font=("TkFixedFont", 10, "bold"), fill="#7a3b00")
             code_top = banner_top + 24
-            y = code_top
-            for logical_row, subs in wrapped_for(self._code_rows(front_function), left):
+            # Tall boxes (line_hits_box, greedy, the expanded trace/
+            # search) may not fit the card even at the smallest fit
+            # size: scroll them with the same scrollbar/wheel as the
+            # live stack instead of truncating the last lines.
+            insp_wrapped = wrapped_for(self._code_rows(front_function), left)
+            insp_content_h = sum(len(subs) for _, subs in insp_wrapped) * fit_spacing
+            insp_area_h = max(1, card_bottom - 4 - code_top)
+            insp_key = (front_function, front_ordinal)
+            if getattr(self, "_insp_key", None) != insp_key:
+                self._insp_key = insp_key
+                self.code_scroll_y = 0.0
+                self._code_manual_scroll = False
+            self._code_content_h = insp_content_h
+            self._code_viewport_h = insp_area_h
+            self._code_max_scroll = max(0, insp_content_h - insp_area_h)
+            self._code_line_px = fit_spacing
+            self.code_scroll_y = max(0.0, min(self._code_max_scroll,
+                                              self.code_scroll_y))
+            y = code_top - self.code_scroll_y
+            for logical_row, subs in insp_wrapped:
                 is_hl = any((front_function, number) in hl_set for number in logical_row["numbers"])
                 for sub_index, sub_text in enumerate(subs):
-                    if y + fit_spacing > card_bottom - 2:
-                        break
-                    if is_hl:
-                        canvas.create_rectangle(left + 4, y - 2, right - 4, y + fit_spacing - 2,
-                                                fill=HL_COLOUR, outline="")
-                    if sub_index == 0:
-                        canvas.create_text(left + 10, y, text=str(logical_row["start"]), anchor="nw",
-                                           font=("TkFixedFont", max(9, fit_size - 2)), fill="#868e96")
-                    canvas.create_text(left + 36 + logical_row["indent"] * fit_w, y, text=sub_text,
-                                       anchor="nw", font=("TkFixedFont", fit_size), fill="#212529")
+                    if y >= code_top and y + fit_spacing <= card_bottom - 2:
+                        if is_hl:
+                            canvas.create_rectangle(left + 4, y - 2, right - 4, y + fit_spacing - 2,
+                                                    fill=HL_COLOUR, outline="")
+                        if sub_index == 0:
+                            canvas.create_text(left + 10, y, text=str(logical_row["start"]), anchor="nw",
+                                               font=("TkFixedFont", max(9, fit_size - 2)), fill="#868e96")
+                        canvas.create_text(left + 36 + logical_row["indent"] * fit_w, y, text=sub_text,
+                                           anchor="nw", font=("TkFixedFont", fit_size), fill="#212529")
                     y += fit_spacing
             draw_chips()
+            if hasattr(self, "code_scrollbar"):
+                if insp_content_h > 0:
+                    self.code_scrollbar.set(
+                        self.code_scroll_y / insp_content_h,
+                        min(1.0, (self.code_scroll_y + insp_area_h) / insp_content_h))
+                else:
+                    self.code_scrollbar.set(0.0, 1.0)
             self._anim_id = None
             return
 
@@ -1287,12 +1614,50 @@ class CctvGUI:
             total = frame["total_h"]
         area_top = chips_bottom + 2
         area_bottom = height - pad
-        # Bottom-anchor when the stack overflows, so the active frame
-        # (deepest, at the bottom) always stays in view.
-        y = area_bottom - total if total > area_bottom - area_top else area_top
+        # Position the stack in virtual (scrollable) coordinates:
+        # frame tops start at the area top minus the scroll offset.
+        # On a step change the offset auto-follows the executing line
+        # (scrolling only as far as needed to reveal it); a manual
+        # wheel/scrollbar scroll is preserved across same-step redraws
+        # (window resize, inspection cycling). Deep stacks therefore
+        # scroll instead of clipping ancestors off the top.
+        viewport_h = max(1, area_bottom - area_top)
+        max_scroll = max(0, total - viewport_h)
+        self._code_max_scroll = max_scroll
+        self._code_content_h = total
+        self._code_viewport_h = viewport_h
+        self._code_line_px = spacing
+        active_rel = sum(frame["own_h"] + child_gap for frame in frames[:-1])
+        hl_offset = header_h + 2
+        for logical_row, subs in frames[-1]["wrapped"]:
+            if any((frames[-1]["func"], number) in hl_set
+                   for number in logical_row["numbers"]):
+                break
+            hl_offset += len(subs) * spacing
+        hl_rel = active_rel + hl_offset
+        step_idx = self.step_i if self.steps else None
+        if self._scroll_step_idx != step_idx or not self._code_manual_scroll:
+            scroll = self.code_scroll_y
+            if hl_rel < scroll:
+                scroll = max(0, hl_rel - 8)
+            elif hl_rel + spacing > scroll + viewport_h:
+                scroll = hl_rel + spacing - viewport_h + 8
+            self.code_scroll_y = max(0, min(max_scroll, scroll))
+            self._code_manual_scroll = False
+        else:
+            self.code_scroll_y = max(0, min(max_scroll, self.code_scroll_y))
+        self._scroll_step_idx = step_idx
+        y = area_top - self.code_scroll_y
         for frame in frames:
             frame["top"] = y
             y += frame["own_h"] + child_gap
+        if hasattr(self, "code_scrollbar"):
+            if total > 0:
+                self.code_scrollbar.set(
+                    self.code_scroll_y / total,
+                    min(1.0, (self.code_scroll_y + viewport_h) / total))
+            else:
+                self.code_scrollbar.set(0.0, 1.0)
 
         # Frame boxes first, outermost -> innermost (containment nesting).
         for frame in frames:

@@ -520,7 +520,7 @@ def best_cover(grid=MAP, pillars=frozenset(), cam_range=2):
 #   arrow  (sender, receiver, arg_label) active call arrow, or None
 #   depth    live search() frames at recording time, or None when search is absent
 #   tone     "valid" = green, "blocked" = red, "undo" = orange, "solution" = purple
-#   ranked   on the sort step (search line 13): [(site, new_streets_it_adds, cost), ...]
+#   ranked   on the sort step (search line 28): [(site, new_streets_it_adds, cost), ...]
 #            best-first, so the GUI can draw the "+N" coverage race before mounting
 #   first_blind   the blind square being covered on a scan step
 #   vals   variables in scope at the highlighted line (copies):
@@ -537,8 +537,12 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
 
     Recording is line-by-line: each step highlights exactly one
     displayed line (trace/search/rank), in true execution order.
-    Lines the GUI does not display (bound prep, blind/slots/best_new
-    computation inside a search frame) run silently between steps.
+    The search prep assignments (blind, slots, unused, the best_new
+    scan updates, spent) are displayed and stepped; the bound prep
+    (most_one/L/U/greedy) is displayed in the trace box but runs
+    silently between steps, as do the non-record sites of the
+    best_new scan and the Load-time helpers (sees/blocked/geometry,
+    whose full code the GUI shows in display-only boxes).
 
     show_prunes  record steps that prune / finish pricier or tied
     show_race   attach the "+N" race payload to each sort step
@@ -625,23 +629,23 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
         f"{len(walls)} walls, range R={cam_range}",
         "`walls = get_walls(grid)` — collect the building squares first: "
         f"{len(walls)} walls on the {len(grid)}x{len(grid[0])} map.",
-        "trace", [("trace", 1)],
+        "trace", [("trace", 2)],
         ["trace"], sorted(pillars))
     emit("trace: streets = get_streets(grid)",
         "`streets = get_streets(grid)` — the street squares cameras must "
         f"watch: {len(streets)} of them.",
-        "trace", [("trace", 2)], ["trace"], sorted(pillars))
+        "trace", [("trace", 3)], ["trace"], sorted(pillars))
     emit("trace: covers = make_covers(...)",
         "`covers = make_covers(streets, walls, cam_range)` — precompute "
         f"which streets each site sees at range R={cam_range}.",
-        "trace", [("trace", 3)], ["trace"], sorted(pillars))
+        "trace", [("trace", 4)], ["trace"], sorted(pillars))
     emit("trace: for site in streets:",
         "`for site in streets:` — price loop over every street site "
         "(shown once; it runs once per street).",
-        "trace", [("trace", 5)], ["trace"], sorted(pillars))
+        "trace", [("trace", 6)], ["trace"], sorted(pillars))
     emit("trace: prices[site] = price(site, walls)",
         "`prices[site] = price(site, walls)` — $1 next to a wall, $3 pole.",
-        "trace", [("trace", 6)], ["trace"], sorted(pillars))
+        "trace", [("trace", 7)], ["trace"], sorted(pillars))
     emit("trace: pillar_cover = covered_by(pillars, covers)",
         "`pillar_cover = covered_by(pillars, covers)` — streets already "
         f"watched by the fixed pillars: {len(pillar_cover)}.",
@@ -671,7 +675,7 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
             f"Iterative deepening: prove k={k} impossible before trying larger. "
             f"Lower bound L={L}, greedy upper U={U}.",
             "trace",
-            [("trace", 10)],
+            [("trace", 22)],
             ["trace"], sorted(pillars),
             arrow=("trace", "search", "[], base"), k=k,
             vals={"L": L,
@@ -690,11 +694,15 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
             """Same search as in best_cover(), recording one step per line.
 
             Steps follow the displayed search/rank code line by line
-            (exactly one highlighted line each): line 1 check, prune
-            checks 2 and 5, first-blind/options 8-9, rank() calls during
-            the sort on line 13, then per candidate lines 14, 15, 16
-            (recurse) and 19 (pop). Returns True only as a "stop, the
-            step cap was hit" signal.
+            (exactly one highlighted line each): prep assignments
+            (blind 3, slots 15-16, unused 17, best_new scan 18/22,
+            spent 24), finished check 4, prune checks 23 and 25,
+            first-blind/options 26-27, rank() calls during the sort
+            on line 28, then per candidate lines 29, 30, 31
+            (recurse) and 32 (pop). Inside the best_new scan only
+            record-breaking updates step; other sites are scanned
+            silently between steps. Returns True only as a "stop,
+            the step cap was hit" signal.
             """
             nonlocal branches, done_count
             nonlocal best_done, best_done_cost
@@ -759,7 +767,16 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
 
             here_cams = lambda: sorted(set(chosen) | pillars)
 
-            # Line 1: finished layout?
+            # Display line 3: which streets are still blind on this branch?
+            if emit(f"k={k}: blind = {len(blind)} streets unwatched",
+                    "`blind = set(streets) - covered` — streets not "
+                    "watched by the pillars plus the cameras already "
+                    "chosen on this branch.",
+                    "search", [("search", 3)], ["trace", "search"], here_cams(),
+                    depth=len(chosen) + 1, k=k, vals=watch()):
+                return True
+
+            # Display line 4: finished layout?
             if not blind:
                 done_count += 1
                 cost = pillar_cost + sum(prices[site] for site in chosen)
@@ -774,7 +791,7 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
                         "`if not blind:` — true: every street is watched. "
                         f"Cost ${cost} is the cheapest at k={k} so far — save "
                         "it, then return and keep searching.",
-                        "search", [("search", 1)], ["trace", "search"], full_sites,
+                        "search", [("search", 4)], ["trace", "search"], full_sites,
                         depth=len(chosen) + 1, tone="solution", k=k, vals=watch())
                 elif show_prunes:
                     verdict = "ties the best, not cheaper" if cost == best_k_cost else f"costlier than best ${best_k_cost}"
@@ -782,30 +799,87 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
                         "`if not blind:` — true: a valid layout, but it "
                         f"{verdict}. Best stays ${best_k_cost}; return and "
                         "keep searching.",
-                        "search", [("search", 1)], ["trace", "search"], full_sites,
+                        "search", [("search", 4)], ["trace", "search"], full_sites,
                         depth=len(chosen) + 1, tone="valid", k=k, vals=watch())
                 return len(steps) >= max_steps
             if emit(f"k={k}: {len(blind)} blind streets remain",
                     "`if not blind:` — false: this layout is not finished, "
                     f"{len(blind)} streets are still unwatched.",
-                    "search", [("search", 1)], ["trace", "search"], here_cams(),
+                    "search", [("search", 4)], ["trace", "search"], here_cams(),
                     depth=len(chosen) + 1, k=k, vals=watch()):
                 return True
 
+            # Display line 15: camera slots left under this k.
             slots = extra - len(chosen)
-            if slots <= 0:
-                return False  # out of cameras, streets still blind (no displayed line)
+            if emit(f"k={k}: slots = {slots} cameras left",
+                    "`slots = extra - len(chosen)` — `extra` is k "
+                    "minus pillars; `chosen` cameras are already "
+                    "mounted on this branch.",
+                    "search", [("search", 15)], ["trace", "search"], here_cams(),
+                    depth=len(chosen) + 1, k=k, vals=watch(slots=slots)):
+                return True
 
-            # Prune 1 prep (not displayed): unused sites + best_new.
+            # Display line 16: any slots left?
+            if slots <= 0:
+                if not show_prunes:
+                    return False
+                if emit(f"k={k}: prune -- no slots left, {len(blind)} blind",
+                        "`if slots <= 0:` — true: the camera budget "
+                        f"for k={k} is used but {len(blind)} streets "
+                        "are still blind. Give up this branch.",
+                        "search", [("search", 16)], ["trace", "search"], here_cams(),
+                        depth=len(chosen) + 1, tone="blocked", k=k,
+                        vals=watch(slots=slots)):
+                    return True
+                return False
+            if emit(f"k={k}: slots {slots} > 0",
+                    "`if slots <= 0:` — false: cameras remain to place.",
+                    "search", [("search", 16)], ["trace", "search"], here_cams(),
+                    depth=len(chosen) + 1, k=k, vals=watch(slots=slots)):
+                return True
+
+            # Display line 17: sites that could still take a camera.
             unused = [site for site in streets
                       if site not in chosen and site not in pillars]
+            if emit(f"{len(unused)} unused sites",
+                    "`unused = [site for site in streets if site "
+                    "not in chosen and site not in pillars]` — sites "
+                    "with no camera yet on this branch; only these "
+                    "can be mounted next.",
+                    "search", [("search", 17)], ["trace", "search"], here_cams(),
+                    depth=len(chosen) + 1, k=k, vals=watch(slots=slots)):
+                return True
+
+            # Display lines 18-22: best_new = most new streets any single
+            # unused camera would add. Only record-breaking updates
+            # emit a step (line 22); other sites scan silently.
             best_new = 0
+            if emit("best_new = 0",
+                    "`best_new = 0` — running maximum: the most NEW "
+                    "streets one unused camera can add. The loop "
+                    "below raises it whenever a site beats it.",
+                    "search", [("search", 18)], ["trace", "search"], here_cams(),
+                    depth=len(chosen) + 1, k=k,
+                    vals=watch(slots=slots, best_new=best_new)):
+                return True
             for site in unused:
                 new_n = len(covers[site] - covered)
                 if new_n > best_new:
+                    prev_new = best_new
                     best_new = new_n
+                    if emit(f"best_new {prev_new} -> {best_new} at row {site[0] + 1} col {site[1] + 1}",
+                            "`best_new = new_n` — this site would "
+                            f"watch {new_n} still-blind streets "
+                            "(`new_n = len(covers[site] - covered)`), "
+                            f"more than the previous max {prev_new}.",
+                            "search", [("search", 22)], ["trace", "search"], here_cams(),
+                            depth=len(chosen) + 1, cell=site, k=k,
+                            vals=watch(slots=slots, best_new=best_new,
+                                       site=site, adds=new_n,
+                                       site_price=prices[site])):
+                        return True
 
-            # Line 2: coverage prune check.
+            # Display line 23: coverage prune check.
             if best_new <= 0 or len(blind) > slots * best_new:
                 if not show_prunes:
                     return False
@@ -814,7 +888,7 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
                     f"true: even perfect cameras cannot watch {len(blind)} "
                     f"blind streets with {slots} slots (max {best_new} new "
                     "each). Give up this branch.",
-                    "search", [("search", 2)], ["trace", "search"], here_cams(),
+                    "search", [("search", 23)], ["trace", "search"], here_cams(),
                     depth=len(chosen) + 1, tone="blocked", k=k,
                     vals=watch(slots=slots, best_new=best_new))
                 return len(steps) >= max_steps
@@ -822,14 +896,23 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
                     "`if best_new <= 0 or len(blind) > slots * best_new:` — "
                     f"false: {len(blind)} blind streets can still be covered "
                     f"by {slots} cameras adding at most {best_new} new each.",
-                    "search", [("search", 2)], ["trace", "search"], here_cams(),
+                    "search", [("search", 23)], ["trace", "search"], here_cams(),
                     depth=len(chosen) + 1, k=k,
                     vals=watch(slots=slots, best_new=best_new)):
                 return True
 
+            # Display line 24: money already spent on this branch.
             spent = pillar_cost + sum(prices[site] for site in chosen)
+            if emit(f"k={k}: spent ${spent} so far",
+                    "`spent = pillar_cost + sum(prices[site] for "
+                    "site in chosen)` — money already committed on "
+                    "this branch before placing more cameras.",
+                    "search", [("search", 24)], ["trace", "search"], here_cams(),
+                    depth=len(chosen) + 1, k=k,
+                    vals=watch(slots=slots, best_new=best_new, spent=spent)):
+                return True
 
-            # Line 5: cost prune check.
+            # Display line 25: cost prune check.
             if spent + slots * WALL_COST > best_k_cost:
                 if not show_prunes:
                     return False
@@ -837,7 +920,7 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
                     "`if spent + slots * WALL_COST > best_k_cost:` — true: "
                     f"even the cheapest finish (${spent} + {slots} x $1) "
                     f"cannot beat the best ${best_k_cost}. Skip this branch.",
-                    "search", [("search", 5)], ["trace", "search"], here_cams(),
+                    "search", [("search", 25)], ["trace", "search"], here_cams(),
                     depth=len(chosen) + 1, tone="blocked", k=k,
                     vals=watch(slots=slots, best_new=best_new, spent=spent))
                 return len(steps) >= max_steps
@@ -846,38 +929,38 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
                     "`if spent + slots * WALL_COST > best_k_cost:` — false: "
                     f"the cheapest possible finish (${spent + slots}) can "
                     f"still beat best {best_txt}.",
-                    "search", [("search", 5)], ["trace", "search"], here_cams(),
+                    "search", [("search", 25)], ["trace", "search"], here_cams(),
                     depth=len(chosen) + 1, k=k,
                     vals=watch(slots=slots, best_new=best_new, spent=spent)):
                 return True
 
-            # Line 8: first blind street.
+            # Display line 26: first blind street.
             first_blind = sorted(blind)[0]
             if emit(f"first blind street row {first_blind[0] + 1} col {first_blind[1] + 1}",
                     "`first_blind = sorted(blind)[0]` — work on the first "
                     "unwatched street; any full layout must watch it.",
-                    "search", [("search", 8)], ["trace", "search"], here_cams(),
+                    "search", [("search", 26)], ["trace", "search"], here_cams(),
                     depth=len(chosen) + 1, cell=first_blind, k=k,
                     first_blind=first_blind,
                     vals=watch(slots=slots, best_new=best_new, spent=spent,
                                first_blind=first_blind)):
                 return True
 
-            # Lines 9-12: candidate viewers of the first blind street.
+            # Display line 27: candidate viewers of the first blind street.
             options = [site for site in unused
                        if first_blind in covers[site]]
             if emit(f"{len(options)} viewers can watch the first blind street",
                     "`options = [site for site in unused if first_blind in "
                     "covers[site]]` — branch only on cameras that watch the "
                     f"first blind street ({len(options)} of them).",
-                    "search", [("search", 9)], ["trace", "search"], here_cams(),
+                    "search", [("search", 27)], ["trace", "search"], here_cams(),
                     depth=len(chosen) + 1, cell=first_blind, k=k,
                     first_blind=first_blind,
                     vals=watch(slots=slots, best_new=best_new, spent=spent,
                                first_blind=first_blind)):
                 return True
 
-            # Line 13: sort best-first (rank() fires once per option first).
+            # Display line 28: sort best-first (rank() fires once per option first).
             keys = {}
             for cand in options:
                 key_tuple, full = rank_key(cand)
@@ -897,7 +980,7 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
                     f"streets, then cheapest. Race: {top_txt}{more_txt}. "
                     f"Mount row {top_site[0] + 1} col {top_site[1] + 1} first, "
                     "but the loop still tries every viewer.",
-                    "search", [("search", 13)], ["trace", "search"], here_cams(),
+                    "search", [("search", 28)], ["trace", "search"], here_cams(),
                     depth=len(chosen) + 1, cell=first_blind, k=k,
                     ranked=ranked if show_race else None,
                     first_blind=first_blind,
@@ -905,12 +988,12 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
                                first_blind=first_blind)):
                 return True
 
-            # Lines 14-19: mount each candidate, search deeper, unmount.
+            # Display lines 29-32: mount each candidate, search deeper, unmount.
             for site in options:
                 if emit(f"try viewer row {site[0] + 1} col {site[1] + 1} (${prices[site]})",
                         "`for site in options:` — next candidate viewer "
                         f"(screen row {site[0] + 1}, col {site[1] + 1}).",
-                        "search", [("search", 14)], ["trace", "search"], here_cams(),
+                        "search", [("search", 29)], ["trace", "search"], here_cams(),
                         depth=len(chosen) + 1, cell=site, k=k,
                         first_blind=first_blind,
                         vals=watch(slots=slots, best_new=best_new, spent=spent,
@@ -927,7 +1010,7 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
                         "`chosen.append(site)` — mount the "
                         f"{cam_type} camera: it watches the first blind "
                         f"street and {adds} new streets in total.",
-                        "search", [("search", 15)], ["trace", "search"],
+                        "search", [("search", 30)], ["trace", "search"],
                         sorted(set(chosen) | pillars),
                         arrow=("search", "search", "chosen+site"),
                         depth=len(chosen), cell=site, tone="valid", k=k,
@@ -937,7 +1020,7 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
                         "`full = search(chosen, covered | covers[site])` — "
                         "recurse with this camera mounted and its streets "
                         "marked covered.",
-                        "search", [("search", 16)], ["trace", "search"],
+                        "search", [("search", 31)], ["trace", "search"],
                         sorted(set(chosen) | pillars),
                         arrow=("search", "search", "chosen+site"),
                         depth=len(chosen), cell=site, tone="valid", k=k,
@@ -953,7 +1036,7 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
                         "`chosen.pop()` — nothing below worked (or all of "
                         "it was explored), so unmount and unmark its "
                         "streets; the loop tries the next viewer.",
-                        "search", [("search", 19)], ["trace", "search"],
+                        "search", [("search", 32)], ["trace", "search"],
                         sorted(set(chosen) | pillars),
                         depth=len(chosen) + 1, cell=site, tone="undo", k=k,
                         first_blind=first_blind,
@@ -967,18 +1050,18 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
             if emit(f"k={k}: every viewer tried here",
                     "`for site in options:` — no viewers left, so the loop "
                     "ends and this frame returns False.",
-                    "search", [("search", 14)], ["trace", "search"], here_cams(),
+                    "search", [("search", 29)], ["trace", "search"], here_cams(),
                     depth=len(chosen) + 1, k=k, first_blind=first_blind,
                     vals=watch(slots=slots, best_new=best_new, spent=spent,
                                first_blind=first_blind)):
                 return True
             return False
 
-        # Trace line 13: the call itself, recorded just before it runs.
+        # Trace display line 27: the call itself, recorded just before it runs.
         add_step(f"k={k}: search([], set(pillar_cover))",
             "`search([], set(pillar_cover))` — start this k with nothing "
             "chosen yet; pillars (if any) already watch some streets.",
-            "trace", [("trace", 13)], ["trace"], sorted(pillars),
+            "trace", [("trace", 27)], ["trace"], sorted(pillars),
             arrow=("trace", "search", "[], base"), k=k,
             vals={"L": L, "U": U, "k": k, "extra": extra})
 
@@ -996,7 +1079,7 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
             add_step(f"k={k} feasible: cheapest within k costs ${best_k_cost}",
                 f"All smaller k exhausted, so k={k} is the minimum count; cheapest "
                 f"mix at this k costs ${best_k_cost}. Larger k cannot win on count.",
-                "trace", [("trace", 10)], ["trace"],
+                "trace", [("trace", 22)], ["trace"],
                 sorted(set(best_k_sites) | pillars), tone="solution", k=k,
                 vals={"L": L,
                                  "U": U,
@@ -1009,7 +1092,7 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
             add_step(f"k={k} impossible ({tries_k} branches)",
                 f"Every branch hit 'cameras used == k with blind left'. k={k} "
                 f"proven impossible -- try k+1.",
-                "trace", [("trace", 10)], ["trace"],
+                "trace", [("trace", 22)], ["trace"],
                 sorted(pillars), tone="blocked", k=k,
                 vals={"L": L,
                                  "U": U,
@@ -1023,7 +1106,7 @@ def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
         add_step(f"all streets watched with {summary['k']}: save best (cost ${summary['best_cost']})",
             "Optimal count proven (all smaller k exhausted) and cheapest mix saved. "
             "Install this layout.",
-            "trace", [("trace", 10)], ["trace"],
+            "trace", [("trace", 22)], ["trace"],
             summary["best_sites"], tone="solution", k=summary["k"],
             vals={"L": L,
                              "U": U,
