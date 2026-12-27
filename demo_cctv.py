@@ -20,53 +20,53 @@ The demo shows three cases:
      towards k, and its cost is part of the total ("sunk cost").
 """
 
-from solver import NQueensSolver
+from solver import Solver
 from cctv_scenario import (
-    DEMO_MAP,
-    find_min_cover,
-    render_street_map,
-    street_buildings,
-    street_cells,
+    MAP,
+    best_cover,
+    draw_map,
+    get_walls,
+    get_streets,
 )
 
 
-def show_street(title, camera_range=2, pillars=None):
+def show_street(title, cam_range=2, pillars=None):
     """Solve one street case and print the answer in a readable way."""
-    print(f"\n### {title}  pillars={sorted(pillars) if pillars else 'none'} camera_range={camera_range}")
+    print(f"\n### {title}  pillars={sorted(pillars) if pillars else 'none'} cam_range={cam_range}")
 
     # Find the minimum-count, cheapest layout for this case.
-    search_result = find_min_cover(DEMO_MAP, pillars or set(), camera_range)
-    print(f"optimal k={search_result['minimum_camera_count']} cost=${search_result['cheapest_layout_cost_dollars']}  "
-          f"greedy U={search_result['greedy_camera_count_upper_bound']}  lower L={search_result['lower_camera_count_bound']}  "
-          f"nodes={search_result['total_search_branches']}  time={search_result['seconds_spent_searching']:.4f}s")
-    print(f"per-k (k, branches, covered?): {search_result['results_by_camera_count_limit']}")
+    res = best_cover(MAP, pillars or set(), cam_range)
+    print(f"optimal k={res['k']} cost=${res['best_cost']}  "
+          f"greedy U={res['U']}  lower L={res['L']}  "
+          f"nodes={res['tries']}  time={res['secs']:.4f}s")
+    print(f"per-k (k, branches, covered?): {res['per_k']}")
     # (row, column) pairs are 0-based in code; +1 makes them 1-based for people.
-    camera_positions = [(row + 1, column + 1) for row, column in search_result['cheapest_layout_camera_sites']]
-    print(f"cameras (1-indexed): {camera_positions}")
+    pos = [(row + 1, column + 1) for row, column in res['best_sites']]
+    print(f"cameras (1-indexed): {pos}")
 
     # Draw the same layout as text art (### = building, W1/P3/FIX = camera,
     # * = watched street, . = blind street). There should be no '.' left.
-    print(render_street_map(DEMO_MAP, search_result["cheapest_layout_camera_sites"], search_result["pillar_camera_sites"], camera_range))
+    print(draw_map(MAP, res["best_sites"], res["pillars"], cam_range))
 
 
 if __name__ == "__main__":
     # The fixed 6x6 map used throughout the project.
     print("Map (6x6, # = building):")
-    print("\n".join(DEMO_MAP))
-    print(f"streets={len(street_cells())} walls={len(street_buildings())}")
+    print("\n".join(MAP))
+    print(f"streets={len(get_streets())} walls={len(get_walls())}")
 
     # Case A: no pillars, default range R=2.
-    show_street("Case A: optimal circular cover, no pillars", camera_range=2)
+    show_street("Case A: optimal circular cover, no pillars", cam_range=2)
 
     # Case B: what would queens need on an open 6x6 board?
-    # solution_limit=1 means "stop after the first solution" - we only need the count.
+    # limit=1 means "stop after the first solution" - we only need the count.
     print("\n### Case B: N-Queens on open 6x6 (zero-overlap rule)")
-    queens_solutions_found, queens_search_nodes, queens_seconds_spent = NQueensSolver(6).solve_all(solution_limit=1)
-    street_search_result = find_min_cover(camera_range=2)
-    print(f"queens needs exactly 6 cameras, 1 layout: nodes={queens_search_nodes} time={queens_seconds_spent:.4f}s")
-    print(f"streets need only {street_search_result['minimum_camera_count']} -> SAVINGS = {6 - street_search_result['minimum_camera_count']} cameras "
+    q_sols, q_nodes, q_secs = Solver(6).solve(limit=1)
+    res = best_cover(cam_range=2)
+    print(f"queens needs exactly 6 cameras, 1 layout: nodes={q_nodes} time={q_secs:.4f}s")
+    print(f"streets need only {res['k']} -> SAVINGS = {6 - res['k']} cameras "
           f"(overlap wanted, no blind spots)")
 
     # Case C: a pillar (already-installed camera) at 3:3 must stay.
     # In code coordinates that is (2, 2), because code counts from 0.
-    show_street("Case C: pillar must stay (sunk cost) at 3:3", camera_range=2, pillars={(2, 2)})
+    show_street("Case C: pillar must stay (sunk cost) at 3:3", cam_range=2, pillars={(2, 2)})

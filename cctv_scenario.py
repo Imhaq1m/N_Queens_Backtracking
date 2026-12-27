@@ -5,7 +5,7 @@ draws nothing and needs no screen. The screen part is cctv_gui.py.
 
 Map legend
 ----------
-The city is a small grid of squares (the DEMO_MAP below):
+The city is a small grid of squares (the MAP below):
 
     '#'  building   - blocks the view of cameras, never needs watching,
                       and can never hold a camera.
@@ -66,13 +66,13 @@ import time
 
 
 # Prices, used everywhere (keep the names: other files import them).
-WALL_CAMERA_COST = 1
-POLE_CAMERA_COST = 3
+WALL_COST = 1
+POLE_COST = 3
 
 # The one fixed city map used by the demo, the GUI and the experiments.
 # 6 rows x 6 columns. '#' = building, '.' = street.
 # There are 7 buildings and 29 streets on this map.
-DEMO_MAP = (
+MAP = (
     "##....",
     "##....",
     "......",
@@ -83,50 +83,50 @@ DEMO_MAP = (
 
 
 # NOTE: the real code lines shown in the GUI live with the GUI, in
-# cctv_gui.py (FUNCTION_BOXES: one box per function, copied lines numbered
+# cctv_gui.py (CODE: one box per function, copied lines numbered
 # locally per box, long lines wrapped). Trace steps record which box/line
-# is responsible as ("responsible_function_name", "highlighted_code_lines")
-# pairs: see trace_cover() below. If the search code here changes, copy
+# is responsible as ("func", "lines")
+# pairs: see trace() below. If the search code here changes, copy
 # the changed lines into cctv_gui.py as well.
 
 
 # ----------------------------------------------------------------------------
 # Reading the map: which squares are buildings, which are streets?
-# A "site" / "highlighted_cell" below is always a (row, column) pair, numbered from 0.
+# A "site" / "cell" below is always a (row, column) pair, numbered from 0.
 # ----------------------------------------------------------------------------
-def street_buildings(grid=DEMO_MAP):
+def get_walls(grid=MAP):
     """Return the set of (row, column) pairs where the map shows '#'."""
-    building_squares = set()
-    for row_index, row_text in enumerate(grid):
-        for column_index, map_character in enumerate(row_text):
+    walls = set()
+    for row, line in enumerate(grid):
+        for col, map_character in enumerate(line):
             if map_character == "#":
-                building_squares.add((row_index, column_index))
-    return building_squares
+                walls.add((row, col))
+    return walls
 
 
-def street_cells(grid=DEMO_MAP):
+def get_streets(grid=MAP):
     """Return the set of (row, column) pairs where the map shows '.'."""
-    street_squares = set()
-    for row_index, row_text in enumerate(grid):
-        for column_index, map_character in enumerate(row_text):
+    streets = set()
+    for row, line in enumerate(grid):
+        for col, map_character in enumerate(line):
             if map_character == ".":
-                street_squares.add((row_index, column_index))
-    return street_squares
+                streets.add((row, col))
+    return streets
 
 
-def mount_cost(camera_site, building_squares):
-    """Price of a camera at `camera_site`: $1 next to a building, otherwise $3.
+def price(site, walls):
+    """Price of a camera at `site`: $1 next to a building, otherwise $3.
 
     "Next to" means the four squares sharing an edge (up/down/left/right).
     Diagonal neighbours do not count.
     """
-    camera_row, camera_column = camera_site
-    four_edge_neighbour_offsets = ((1, 0), (-1, 0), (0, 1), (0, -1))  # down, up, right, left
-    for row_offset, column_offset in four_edge_neighbour_offsets:
-        neighbour_square = (camera_row + row_offset, camera_column + column_offset)
-        if neighbour_square in building_squares:
-            return WALL_CAMERA_COST
-    return POLE_CAMERA_COST
+    row, col = site
+    dirs = ((1, 0), (-1, 0), (0, 1), (0, -1))  # down, up, right, left
+    for drow, dcol in dirs:
+        nb = (row + drow, col + dcol)
+        if nb in walls:
+            return WALL_COST
+    return POLE_COST
 
 
 # ----------------------------------------------------------------------------
@@ -137,7 +137,7 @@ def mount_cost(camera_site, building_squares):
 # so a square at (row, column) covers x in [column, column+1] and
 # y in [row, row+1] on a normal graph (x = column, y = row).
 #
-# segment_touches_rectangle() asks: does the line touch this box?
+# line_hits_box() asks: does the line touch this box?
 # It uses the classic Liang-Barsky clipping idea:
 #   * Walk along the line with a parameter t that goes 0 -> 1
 #     (0 = start point, 1 = end point).
@@ -146,181 +146,181 @@ def mount_cost(camera_site, building_squares):
 #   * If enter is still <= exit at the end, the line does touch the box.
 # Touching counts as blocked, so we err on the "blocked" side.
 # ----------------------------------------------------------------------------
-def segment_touches_rectangle(segment_start_x, segment_start_y, segment_end_x, segment_end_y, rectangle_min_x, rectangle_max_x, rectangle_min_y, rectangle_max_y, floating_point_tolerance=1e-9):
-    """True if the segment (segment_start_x,segment_start_y)->(segment_end_x,segment_end_y) touches the rectangle.
+def line_hits_box(x1, y1, x2, y2, xmin, xmax, ymin, ymax, eps=1e-9):
+    """True if the segment (x1,y1)->(x2,y2) touches the rectangle.
 
-    The rectangle spans x in [rectangle_min_x, rectangle_max_x] and y in [rectangle_min_y, rectangle_max_y].
-    `floating_point_tolerance` is a tiny tolerance so floating-point dust does not flip answers.
+    The rectangle spans x in [xmin, xmax] and y in [ymin, ymax].
+    `eps` is a tiny tolerance so floating-point dust does not flip answers.
     """
-    segment_delta_x = segment_end_x - segment_start_x
-    segment_delta_y = segment_end_y - segment_start_y
+    dx = x2 - x1
+    dy = y2 - y1
 
-    # t must stay between latest_enter_fraction and earliest_exit_fraction to be inside the box.
-    latest_enter_fraction = 0.0   # we enter the box no earlier than the start point
-    earliest_exit_fraction = 1.0    # we leave the box no later than the end point
+    # t must stay between enter and leave to be inside the box.
+    enter = 0.0   # we enter the box no earlier than the start point
+    leave = 1.0    # we leave the box no later than the end point
 
-    # Each box edge gives one test. edge_rate is the line's speed
-    # towards that edge; distance_to_edge is how far the start is from it.
-    rectangle_edge_tests = (
-        (-segment_delta_x, segment_start_x - rectangle_min_x),   # left edge
-        (segment_delta_x, rectangle_max_x - segment_start_x),    # right edge
-        (-segment_delta_y, segment_start_y - rectangle_min_y),   # bottom edge
-        (segment_delta_y, rectangle_max_y - segment_start_y),    # top edge
+    # Each box edge gives one test. rate is the line's speed
+    # towards that edge; dist is how far the start is from it.
+    edges = (
+        (-dx, x1 - xmin),   # left edge
+        (dx, xmax - x1),    # right edge
+        (-dy, y1 - ymin),   # bottom edge
+        (dy, ymax - y1),    # top edge
     )
-    for edge_rate, distance_to_edge in rectangle_edge_tests:
-        if abs(edge_rate) < floating_point_tolerance:
+    for rate, dist in edges:
+        if abs(rate) < eps:
             # Line runs parallel to this edge: it can only be inside
             # if the start point is already on the correct side.
-            if distance_to_edge < 0:
+            if dist < 0:
                 return False
         else:
             # Fraction t where the line crosses this edge.
-            edge_crossing_fraction = distance_to_edge / edge_rate
-            if edge_rate < 0:
+            t = dist / rate
+            if rate < 0:
                 # Entering the box through this edge.
-                if edge_crossing_fraction > earliest_exit_fraction:
+                if t > leave:
                     return False
-                if edge_crossing_fraction > latest_enter_fraction:
-                    latest_enter_fraction = edge_crossing_fraction
+                if t > enter:
+                    enter = t
             else:
                 # Leaving the box through this edge.
-                if edge_crossing_fraction < latest_enter_fraction:
+                if t < enter:
                     return False
-                if edge_crossing_fraction < earliest_exit_fraction:
-                    earliest_exit_fraction = edge_crossing_fraction
-    return latest_enter_fraction <= earliest_exit_fraction + floating_point_tolerance
+                if t < leave:
+                    leave = t
+    return enter <= leave + eps
 
 
-def segment_blocked(camera_square, target_square, building_squares):
-    """True if a building blocks the view from `camera_square` square to `target_square` square.
+def blocked(cam_sq, target_sq, walls):
+    """True if a building blocks the view from `cam_sq` square to `target_sq` square.
 
-    `camera_square` and `target_square` are (row, column) pairs. We test centre to centre,
+    `cam_sq` and `target_sq` are (row, column) pairs. We test centre to centre,
     so we add 0.5 to each coordinate to land in the middle of a square.
     """
-    view_line_start_x, view_line_start_y = camera_square[1] + 0.5, camera_square[0] + 0.5
-    view_line_end_x, view_line_end_y = target_square[1] + 0.5, target_square[0] + 0.5
+    x1, y1 = cam_sq[1] + 0.5, cam_sq[0] + 0.5
+    x2, y2 = target_sq[1] + 0.5, target_sq[0] + 0.5
 
-    for building_row_index, building_column_index in building_squares:
+    for brow, bcol in walls:
         # This building is a box: x in [col, col+1], y in [row, row+1].
-        if segment_touches_rectangle(view_line_start_x, view_line_start_y, view_line_end_x, view_line_end_y,
-                          building_column_index, building_column_index + 1,
-                          building_row_index, building_row_index + 1):
+        if line_hits_box(x1, y1, x2, y2,
+                          bcol, bcol + 1,
+                          brow, brow + 1):
             return True
     return False
 
 
-def coverage_from(camera_site, camera_range=2, building_squares=None, street_squares=None, grid=DEMO_MAP):
-    """All street squares watched by one camera at `camera_site` with range camera_range.
+def sees(site, cam_range=2, walls=None, streets=None, grid=MAP):
+    """All street squares watched by one camera at `site` with range cam_range.
 
-    A street square is watched when it is within distance camera_range AND no
+    A street square is watched when it is within distance cam_range AND no
     building blocks the straight line to it. The camera's own square
     always counts (distance 0, and a line of length 0 crosses nothing).
     """
-    if building_squares is None:
-        building_squares = street_buildings(grid)
-    if street_squares is None:
-        street_squares = street_cells(grid)
+    if walls is None:
+        walls = get_walls(grid)
+    if streets is None:
+        streets = get_streets(grid)
 
     watched = set()
-    camera_row, camera_column = camera_site
-    for target_row, target_column in street_squares:
-        distance = math.hypot(camera_row - target_row, camera_column - target_column)
-        # +1e-9: tiny tolerance so "exactly camera_range away" is not lost to rounding.
-        if distance <= camera_range + 1e-9:
-            if not segment_blocked(camera_site, (target_row, target_column), building_squares):
-                watched.add((target_row, target_column))
+    row, col = site
+    for row2, col2 in streets:
+        distance = math.hypot(row - row2, col - col2)
+        # +1e-9: tiny tolerance so "exactly cam_range away" is not lost to rounding.
+        if distance <= cam_range + 1e-9:
+            if not blocked(site, (row2, col2), walls):
+                watched.add((row2, col2))
     return watched
 
 
-def cover_of(camera_sites, coverage_by_camera_site, grid=DEMO_MAP):
-    """Union of the watched squares of several camera_sites (what they cover together)."""
-    covered_street_squares = set()
-    for camera_site in camera_sites:
-        covered_street_squares.update(coverage_by_camera_site.get(camera_site, set()))
-    return covered_street_squares
+def covered_by(sites, covers, grid=MAP):
+    """Union of the watched squares of several sites (what they cover together)."""
+    covered = set()
+    for site in sites:
+        covered.update(covers.get(site, set()))
+    return covered
 
 
-def coverage_from_cache(street_squares, building_squares, camera_range):
-    """Precompute {camera_site: watched-set} once for every street square.
+def make_covers(streets, walls, cam_range):
+    """Precompute {site: watched-set} once for every street square.
 
     The search asks "what does this camera see?" thousands of times.
-    Computing it once and storing it in a dict (the coverage_by_camera_site) is much faster
+    Computing it once and storing it in a dict (the covers) is much faster
     than recomputing the geometry every time.
     """
-    coverage_by_camera_site = {}
-    for camera_site in street_squares:
-        coverage_by_camera_site[camera_site] = coverage_from(camera_site, camera_range, building_squares, street_squares)
-    return coverage_by_camera_site
+    covers = {}
+    for site in streets:
+        covers[site] = sees(site, cam_range, walls, streets)
+    return covers
 
 
 # ----------------------------------------------------------------------------
 # Bounds: the smallest possible k and a first possible k.
 # Knowing L <= answer <= U means the search only tries k = L, L+1, ..., U.
 # ----------------------------------------------------------------------------
-def greedy_cover(street_squares, building_squares, coverage_by_camera_site, fixed_pillar_sites=frozenset()):
+def greedy(streets, walls, covers, pillars=frozenset()):
     """A quick, merely-good cover. Returns the list of sites it picked.
 
     Greedy idea: again and again, mount whichever camera watches the
-    most still-still_blind_streets street_squares (cheapest first when two cameras tie).
-    This always finishes (every candidate_site sees at least itself), and the
+    most still-blind streets (cheapest first when two cameras tie).
+    This always finishes (every site sees at least itself), and the
     number of cameras it uses is the upper bound U.
     """
-    covered_street_squares = cover_of(fixed_pillar_sites, coverage_by_camera_site)
-    greedy_camera_sites = list(fixed_pillar_sites)
+    covered = covered_by(pillars, covers)
+    picked = list(pillars)
 
-    # Keep picking until nothing is still_blind_streets.
+    # Keep picking until nothing is blind.
     while True:
-        still_blind_streets = set(street_squares) - covered_street_squares
-        if not still_blind_streets:
+        blind = set(streets) - covered
+        if not blind:
             break
 
-        site_adding_most_new_streets = None
-        largest_new_street_count_found = -1
-        for candidate_site in sorted(street_squares):
-            if candidate_site in greedy_camera_sites:
+        best_site = None
+        best_new = -1
+        for site in sorted(streets):
+            if site in picked:
                 continue  # already mounted; pick something new
-            new_streets_candidate_would_add = len(coverage_by_camera_site[candidate_site] - covered_street_squares)
-            candidate_adds_more_than_best = new_streets_candidate_would_add > largest_new_street_count_found
-            candidate_ties_best_but_is_cheaper = (
-                new_streets_candidate_would_add == largest_new_street_count_found
-                and site_adding_most_new_streets is not None
-                and mount_cost(candidate_site, building_squares) < mount_cost(site_adding_most_new_streets, building_squares)
+            new_n = len(covers[site] - covered)
+            beats_best = new_n > best_new
+            ties_cheaper = (
+                new_n == best_new
+                and best_site is not None
+                and price(site, walls) < price(best_site, walls)
             )
-            if candidate_adds_more_than_best or candidate_ties_best_but_is_cheaper:
-                site_adding_most_new_streets = candidate_site
-                largest_new_street_count_found = new_streets_candidate_would_add
+            if beats_best or ties_cheaper:
+                best_site = site
+                best_new = new_n
 
         # Safety net: if nothing new can be watched, stop.
-        # (On our map this never happens, because a candidate_site sees itself.)
-        if site_adding_most_new_streets is None or largest_new_street_count_found <= 0:
+        # (On our map this never happens, because a site sees itself.)
+        if best_site is None or best_new <= 0:
             break
 
-        greedy_camera_sites.append(site_adding_most_new_streets)
-        covered_street_squares.update(coverage_by_camera_site[site_adding_most_new_streets])
+        picked.append(best_site)
+        covered.update(covers[best_site])
 
-    return greedy_camera_sites
+    return picked
 
 
-def street_lower_bound(uncovered_count, max_streets_one_camera_can_watch):
-    """Smallest k that could possibly work: ceil(uncovered / max_streets_one_camera_can_watch).
+def min_cams(blind_n, most_one):
+    """Smallest k that could possibly work: ceil(uncovered / most_one).
 
-    Even the best single camera watches at most `max_streets_one_camera_can_watch` new streets,
-    so k cameras can cover at most k * max_streets_one_camera_can_watch. To cover everything we
-    need k * max_streets_one_camera_can_watch >= uncovered_count, i.e. k >= uncovered / max_streets_one_camera_can_watch.
+    Even the best single camera watches at most `most_one` new streets,
+    so k cameras can cover at most k * most_one. To cover everything we
+    need k * most_one >= blind_n, i.e. k >= uncovered / most_one.
     The formula (a + b - 1) // b is integer "round up" division.
     """
-    if uncovered_count <= 0:
+    if blind_n <= 0:
         return 0
-    if max_streets_one_camera_can_watch <= 0:
+    if most_one <= 0:
         # No camera watches anything new: give up and report all of them.
-        return uncovered_count
-    return (uncovered_count + max_streets_one_camera_can_watch - 1) // max_streets_one_camera_can_watch
+        return blind_n
+    return (blind_n + most_one - 1) // most_one
 
 
 # ----------------------------------------------------------------------------
 # The optimal search.
 #
-# Plain-English version of find_min_cover():
+# Plain-English version of best_cover():
 #   for k = lower, lower+1, ..., upper:
 #       run a backtracking search allowed to mount at most k cameras
 #       (pillars already count towards k)
@@ -335,112 +335,112 @@ def street_lower_bound(uncovered_count, max_streets_one_camera_can_watch):
 #   * Try those candidates best-first: most new streets first, then
 #     cheapest, then topmost/leftmost. Mount, recurse, unmount.
 # ----------------------------------------------------------------------------
-def find_min_cover(grid=DEMO_MAP, pillars=frozenset(), camera_range=2):
+def best_cover(grid=MAP, pillars=frozenset(), cam_range=2):
     """Find the fewest cameras that watch every street; cheapest among those.
 
     Returns a dict with keys:
-      minimum_camera_count   minimum number of cameras (pillars included)
-      cheapest_layout_camera_sites   sorted list of (row, column) sites of the best layout
-      cheapest_layout_cost_dollars   total price of that layout
-      results_by_camera_count_limit   [(k, branches, covered?), ...] for every k tried
-      total_search_branches   total branches tried across all k
-      greedy_camera_count_upper_bound   upper bound U from greedy_cover()
-      lower_camera_count_bound   lower bound L
-      pillar_camera_sites   the pillars that were fixed (sorted list)
-      camera_range   the range that was used
-      seconds_spent_searching   seconds spent searching (absent if pillars already cover all)
+      k   minimum number of cameras (pillars included)
+      best_sites   sorted list of (row, column) sites of the best layout
+      best_cost   total price of that layout
+      per_k   [(k, branches, covered?), ...] for every k tried
+      tries   total branches tried across all k
+      U   upper bound U from greedy()
+      L   lower bound L
+      pillars   the pillars that were fixed (sorted list)
+      cam_range   the range that was used
+      secs   seconds spent searching (absent if pillars already cover all)
     """
     pillars = set(pillars)
-    building_squares = street_buildings(grid)
-    street_squares = street_cells(grid)
+    walls = get_walls(grid)
+    streets = get_streets(grid)
 
     # A pillar must sit on a street square: not inside a building,
     # and not off the map entirely.
     for pillar_row, pillar_column in pillars:
-        if (pillar_row, pillar_column) in building_squares:
+        if (pillar_row, pillar_column) in walls:
             raise ValueError(
                 f"pillar at row {pillar_row + 1} col {pillar_column + 1} "
                 "sits inside a building")
-        if (pillar_row, pillar_column) not in street_squares:
+        if (pillar_row, pillar_column) not in streets:
             raise ValueError(
                 f"pillar at row {pillar_row + 1} col {pillar_column + 1} "
                 "is off the street map")
 
     # Precompute coverage and prices once; the search only looks these up.
-    coverage_by_camera_site = coverage_from_cache(street_squares, building_squares, camera_range)
-    cost_by_camera_site = {}
-    for candidate_site in street_squares:
-        cost_by_camera_site[candidate_site] = mount_cost(candidate_site, building_squares)
+    covers = make_covers(streets, walls, cam_range)
+    prices = {}
+    for site in streets:
+        prices[site] = price(site, walls)
 
     # Pillars come pre-installed: their coverage and cost are the starting
     # point of every branch ("base"), and they count towards k.
-    streets_already_covered_by_pillars = cover_of(pillars, coverage_by_camera_site)
-    cost_of_fixed_pillars = sum(cost_by_camera_site[candidate_site] for candidate_site in pillars)
+    pillar_cover = covered_by(pillars, covers)
+    pillar_cost = sum(prices[site] for site in pillars)
 
     # Special case: the pillars alone already watch every street.
-    if streets_already_covered_by_pillars >= street_squares:
-        return {"minimum_camera_count": len(pillars), "cheapest_layout_camera_sites": sorted(pillars),
-                "cheapest_layout_cost_dollars": cost_of_fixed_pillars, "results_by_camera_count_limit": [], "total_search_branches": 0,
-                "greedy_camera_count_upper_bound": len(pillars), "lower_camera_count_bound": len(pillars),
-                "pillar_camera_sites": sorted(pillars), "camera_range": camera_range}
+    if pillar_cover >= streets:
+        return {"k": len(pillars), "best_sites": sorted(pillars),
+                "best_cost": pillar_cost, "per_k": [], "tries": 0,
+                "U": len(pillars), "L": len(pillars),
+                "pillars": sorted(pillars), "cam_range": cam_range}
 
-    # Bounds: the answer is somewhere between lower_camera_count_bound and greedy_camera_count_upper_bound (inclusive).
-    largest_street_count_one_camera_can_watch = max(len(watched) for watched in coverage_by_camera_site.values())
-    initial_blind_street_count = len(set(street_squares) - streets_already_covered_by_pillars)
-    lower_camera_count_bound = len(pillars) + street_lower_bound(initial_blind_street_count, largest_street_count_one_camera_can_watch)
-    greedy_camera_layout = greedy_cover(street_squares, building_squares, coverage_by_camera_site, pillars)
-    greedy_camera_count_upper_bound = len(greedy_camera_layout)
-    lower_camera_count_bound = max(lower_camera_count_bound, len(pillars))
-    greedy_camera_count_upper_bound = max(greedy_camera_count_upper_bound, lower_camera_count_bound)
+    # Bounds: the answer is somewhere between L and U (inclusive).
+    most_one = max(len(watched) for watched in covers.values())
+    blind_start = len(set(streets) - pillar_cover)
+    L = len(pillars) + min_cams(blind_start, most_one)
+    greedy_sites = greedy(streets, walls, covers, pillars)
+    U = len(greedy_sites)
+    L = max(L, len(pillars))
+    U = max(U, L)
 
-    results_by_camera_count_limit = []
-    total_search_branches = 0
-    search_start_time = time.perf_counter()
+    per_k = []
+    tries = 0
+    start = time.perf_counter()
 
     # Try each k from small to large. The first k that works wins on count.
-    for total_camera_count_limit in range(lower_camera_count_bound, greedy_camera_count_upper_bound + 1):
-        new_cameras_allowed_beyond_pillars = total_camera_count_limit - len(pillars)
+    for k in range(L, U + 1):
+        extra = k - len(pillars)
 
         # Best layout found for THIS k so far. `nonlocal` lets the nested
-        # search_layouts() function update these variables from the enclosing loop.
-        cheapest_layout_for_this_count = None
-        cheapest_cost_for_this_count = math.inf
-        branches_for_this_count = 0
+        # search() function update these variables from the enclosing loop.
+        best_k_sites = None
+        best_k_cost = math.inf
+        tries_k = 0
 
-        def search_layouts(chosen_camera_sites, covered_streets_on_this_branch):
+        def search(chosen, covered):
             """Backtracking search inside one fixed k.
 
-            chosen_camera_sites  = sites mounted on this branch (pillars not included)
-            covered_streets_on_this_branch = streets already watched (pillars included)
+            chosen  = sites mounted on this branch (pillars not included)
+            covered = streets already watched (pillars included)
             """
-            nonlocal cheapest_layout_for_this_count, cheapest_cost_for_this_count, branches_for_this_count
-            branches_for_this_count += 1
+            nonlocal best_k_sites, best_k_cost, tries_k
+            tries_k += 1
 
-            blind_streets_on_this_branch = set(street_squares) - covered_streets_on_this_branch
+            blind = set(streets) - covered
 
             # Finished layout: every street is watched. Keep track of the
             # cheapest one seen so far ("best layout at the time").
-            if not blind_streets_on_this_branch:
-                total_cost_of_this_layout = cost_of_fixed_pillars + sum(cost_by_camera_site[candidate_site] for candidate_site in chosen_camera_sites)
-                if total_cost_of_this_layout < cheapest_cost_for_this_count:
-                    cheapest_cost_for_this_count = total_cost_of_this_layout
-                    cheapest_layout_for_this_count = list(chosen_camera_sites)
+            if not blind:
+                cost = pillar_cost + sum(prices[site] for site in chosen)
+                if cost < best_k_cost:
+                    best_k_cost = cost
+                    best_k_sites = list(chosen)
                 return
 
-            camera_slots_left = new_cameras_allowed_beyond_pillars - len(chosen_camera_sites)
-            if camera_slots_left <= 0:
+            slots = extra - len(chosen)
+            if slots <= 0:
                 return  # no cameras left, but streets are still blind
 
             # Prune 1 (coverage): even if every remaining camera adds the
             # maximum possible new streets, can we still finish in time?
-            sites_not_used_on_this_branch = [candidate_site for candidate_site in street_squares
-                               if candidate_site not in chosen_camera_sites and candidate_site not in pillars]
-            max_new_streets_one_camera_could_add = 0
-            for candidate_site in sites_not_used_on_this_branch:
-                new_streets_this_candidate_would_add = len(coverage_by_camera_site[candidate_site] - covered_streets_on_this_branch)
-                if new_streets_this_candidate_would_add > max_new_streets_one_camera_could_add:
-                    max_new_streets_one_camera_could_add = new_streets_this_candidate_would_add
-            if max_new_streets_one_camera_could_add <= 0 or len(blind_streets_on_this_branch) > camera_slots_left * max_new_streets_one_camera_could_add:
+            unused = [site for site in streets
+                               if site not in chosen and site not in pillars]
+            best_new = 0
+            for site in unused:
+                new_n = len(covers[site] - covered)
+                if new_n > best_new:
+                    best_new = new_n
+            if best_new <= 0 or len(blind) > slots * best_new:
                 return
 
             # Prune 2 (cost): assume every remaining camera is the cheapest
@@ -448,544 +448,540 @@ def find_min_cover(grid=DEMO_MAP, pillars=frozenset(), camera_range=2):
             # The comparison is strict ('>'): a finish that would only tie
             # the best is still explored, so tied/pricier layouts can be
             # recorded by the GUI trace while the cheapest stays the answer.
-            cost_spent_so_far_on_this_branch = cost_of_fixed_pillars + sum(cost_by_camera_site[candidate_site] for candidate_site in chosen_camera_sites)
-            if cost_spent_so_far_on_this_branch + camera_slots_left * WALL_CAMERA_COST > cheapest_cost_for_this_count:
+            spent = pillar_cost + sum(prices[site] for site in chosen)
+            if spent + slots * WALL_COST > best_k_cost:
                 return
 
             # Uncover-first: work on the first blind street square.
-            first_blind_street = sorted(blind_streets_on_this_branch)[0]
-            candidate_cameras_that_can_watch_it = [candidate_site for candidate_site in sites_not_used_on_this_branch
-                       if first_blind_street in coverage_by_camera_site[candidate_site]]
+            first_blind = sorted(blind)[0]
+            options = [site for site in unused
+                       if first_blind in covers[site]]
 
             # Best-first order: most new streets, then cheapest,
             # then topmost row, then leftmost column.
-            def viewer_sort_key(candidate_site):
-                new_streets = len(coverage_by_camera_site[candidate_site] - covered_streets_on_this_branch)
-                return (-new_streets, cost_by_camera_site[candidate_site], candidate_site[0], candidate_site[1])
+            def rank(site):
+                new_streets = len(covers[site] - covered)
+                return (-new_streets, prices[site], site[0], site[1])
 
-            candidate_cameras_that_can_watch_it.sort(key=viewer_sort_key)
+            options.sort(key=rank)
 
             # Try each viewer: mount it, search deeper, unmount it.
-            for candidate_site in candidate_cameras_that_can_watch_it:
-                chosen_camera_sites.append(candidate_site)
-                search_layouts(chosen_camera_sites, covered_streets_on_this_branch | coverage_by_camera_site[candidate_site])
-                chosen_camera_sites.pop()
+            for site in options:
+                chosen.append(site)
+                search(chosen, covered | covers[site])
+                chosen.pop()
 
-        search_layouts([], set(streets_already_covered_by_pillars))
-        total_search_branches += branches_for_this_count
+        search([], set(pillar_cover))
+        tries += tries_k
 
-        found_layout_with_this_count = cheapest_layout_for_this_count is not None
-        results_by_camera_count_limit.append((total_camera_count_limit, branches_for_this_count, found_layout_with_this_count))
+        found = best_k_sites is not None
+        per_k.append((k, tries_k, found))
 
         # First feasible k wins on count; its cheapest layout wins on cost.
-        if found_layout_with_this_count:
-            seconds_spent_searching = time.perf_counter() - search_start_time
-            return {"minimum_camera_count": total_camera_count_limit,
-                    "cheapest_layout_camera_sites": sorted(cheapest_layout_for_this_count + list(pillars)),
-                    "cheapest_layout_cost_dollars": cheapest_cost_for_this_count, "results_by_camera_count_limit": results_by_camera_count_limit, "total_search_branches": total_search_branches,
-                    "greedy_camera_count_upper_bound": greedy_camera_count_upper_bound, "lower_camera_count_bound": lower_camera_count_bound,
-                    "pillar_camera_sites": sorted(pillars), "camera_range": camera_range, "seconds_spent_searching": seconds_spent_searching}
+        if found:
+            secs = time.perf_counter() - start
+            return {"k": k,
+                    "best_sites": sorted(best_k_sites + list(pillars)),
+                    "best_cost": best_k_cost, "per_k": per_k, "tries": tries,
+                    "U": U, "L": L,
+                    "pillars": sorted(pillars), "cam_range": cam_range, "secs": secs}
 
     # No k worked (should not happen: greedy always finds one, and the
     # loop includes greedy's k). Fall back to the greedy layout so that
     # callers always get a usable answer.
-    seconds_spent_searching = time.perf_counter() - search_start_time
-    cost_of_greedy_layout = sum(cost_by_camera_site[candidate_site] for candidate_site in greedy_camera_layout)
-    return {"minimum_camera_count": greedy_camera_count_upper_bound, "cheapest_layout_camera_sites": sorted(greedy_camera_layout),
-            "cheapest_layout_cost_dollars": cost_of_greedy_layout, "results_by_camera_count_limit": results_by_camera_count_limit, "total_search_branches": total_search_branches,
-            "greedy_camera_count_upper_bound": greedy_camera_count_upper_bound, "lower_camera_count_bound": lower_camera_count_bound,
-            "pillar_camera_sites": sorted(pillars), "camera_range": camera_range, "seconds_spent_searching": seconds_spent_searching}
+    secs = time.perf_counter() - start
+    greedy_cost = sum(prices[site] for site in greedy_sites)
+    return {"k": U, "best_sites": sorted(greedy_sites),
+            "best_cost": greedy_cost, "per_k": per_k, "tries": tries,
+            "U": U, "L": L,
+            "pillars": sorted(pillars), "cam_range": cam_range, "secs": secs}
 
 
 # ----------------------------------------------------------------------------
 # Trace for the GUI.
 #
-# This runs the exact same search as find_min_cover(), but instead of
+# This runs the exact same search as best_cover(), but instead of
 # only returning the final answer it records one "step" for every event:
 # trying a k, scanning candidates, mounting, unmounting, pruning, and
 # each finished layout. The GUI then just plays these steps back with
 # Next / Undo / Continue buttons.
 #
-# Step dict keys: label, why, responsible_function_name,
-# highlighted_code_lines, call_stack, active_call_arrow,
-# recursion_depth, camera_sites_on_map, highlighted_cell, step_tone,
-# search_branches_entered, blind_street_count,
-# camera_count_limit_being_tried, cost_of_cameras_on_map,
-# complete_layouts_found_so_far, best_complete_layout_cost_so_far,
-# ranked_candidate_cameras, blind_street_being_covered.
-#   responsible_function_name  function responsible for this step (its GUI box glows)
-#   highlighted_code_lines  [(function_name, local_line), ...] lines to highlight yellow
-#            (may name a secondary function, e.g. mount_cost on a mount step)
-#   call_stack    call stack root->active; call_stack[-1] == responsible function (dim glow in GUI)
-#   active_call_arrow  (sender, receiver, arg_label) active call arrow, or None
-#   recursion_depth    live search_layouts() frames at recording time, or None when search_layouts is absent
-#   step_tone     "valid" = green, "blocked" = red, "undo" = orange, "solution" = purple
-#   ranked_candidate_cameras   on "scan" steps: [(candidate_site, new_streets_it_adds, cost), ...] best-first,
+# Step dict keys: label, why, func,
+# lines, stack, arrow,
+# depth, cams, cell, tone,
+# branches, blind_n,
+# k, cost,
+# done, best_cost,
+# ranked, first_blind.
+#   func  function responsible for this step (its GUI box glows)
+#   lines  [(func, local_line), ...] lines to highlight yellow
+#            (may name a secondary function, e.g. price on a mount step)
+#   stack    call stack root->active; stack[-1] == responsible function (dim glow in GUI)
+#   arrow  (sender, receiver, arg_label) active call arrow, or None
+#   depth    live search() frames at recording time, or None when search is absent
+#   tone     "valid" = green, "blocked" = red, "undo" = orange, "solution" = purple
+#   ranked   on "scan" steps: [(site, new_streets_it_adds, cost), ...] best-first,
 #            so the GUI can draw the "+N" coverage race before mounting
-#   blind_street_being_covered   the blind square being covered on a scan step
-#   variable_values   variables in scope at the highlighted line (copies):
-#            camera_range + pillar_camera_sites always; L/U/k/new-allowed once
-#            the k loop starts; inside search_layouts also chosen_camera_sites,
-#            blind_streets_on_this_branch, cheapest_cost_for_this_count and
-#            branches_for_this_count, plus camera_slots_left /
-#            max_new_streets_one_camera_could_add / cost_spent_so_far_on_this_branch /
-#            first_blind_street / candidate_site only from the line that assigns them
+#   first_blind   the blind square being covered on a scan step
+#   vals   variables in scope at the highlighted line (copies):
+#            cam_range + pillars always; L/U/k/new-allowed once
+#            the k loop starts; inside search also chosen,
+#            blind, best_k_cost and
+#            tries_k, plus slots /
+#            best_new / spent /
+#            first_blind / site only from the line that assigns them
 # ----------------------------------------------------------------------------
-def trace_cover(grid=DEMO_MAP, pillars=frozenset(), camera_range=2, show_pruned_branches=True,
-                show_coverage_race=True, maximum_recorded_steps=30000):
-    """Run the search and record every step. Returns (recorded_steps, tape_was_truncated, summary_info).
+def trace(grid=MAP, pillars=frozenset(), cam_range=2, show_prunes=True,
+                show_race=True, max_steps=30000):
+    """Run the search and record every step. Returns (steps, cut, summary).
 
-    show_pruned_branches  record prune steps and pricier/tied finished layouts
-    show_coverage_race   record extra "scan" steps before each mount choice
-    maximum_recorded_steps         stop recording after this many steps (safety valve)
-    `tape_was_truncated` is True if the maximum_recorded_steps was hit.
+    show_prunes  record prune steps and pricier/tied finished layouts
+    show_race   record extra "scan" steps before each mount choice
+    max_steps         stop recording after this many steps (safety valve)
+    `cut` is True if the max_steps was hit.
     """
     pillars = set(pillars)
-    building_squares = street_buildings(grid)
-    street_squares = street_cells(grid)
-    coverage_by_camera_site = coverage_from_cache(street_squares, building_squares, camera_range)
+    walls = get_walls(grid)
+    streets = get_streets(grid)
+    covers = make_covers(streets, walls, cam_range)
 
-    cost_by_camera_site = {}
-    for candidate_site in street_squares:
-        cost_by_camera_site[candidate_site] = mount_cost(candidate_site, building_squares)
+    prices = {}
+    for site in streets:
+        prices[site] = price(site, walls)
 
-    streets_already_covered_by_pillars = cover_of(pillars, coverage_by_camera_site)
-    cost_of_fixed_pillars = sum(cost_by_camera_site[candidate_site] for candidate_site in pillars)
+    pillar_cover = covered_by(pillars, covers)
+    pillar_cost = sum(prices[site] for site in pillars)
 
-    recorded_steps = []
+    steps = []
 
-    # Counters shared by record_step() and the nested search below.
-    # `nonlocal` (inside search_layouts()) lets search_layouts() update them.
-    search_branches_entered = 0
-    complete_layouts_found = 0
-    best_complete_layout_found_so_far = None
-    best_complete_layout_cost_found_so_far = math.inf
+    # Counters shared by add_step() and the nested search below.
+    # `nonlocal` (inside search()) lets search() update them.
+    branches = 0
+    done_count = 0
+    best_done = None
+    best_done_cost = math.inf
 
-    def record_step(label, why, responsible_function_name, highlighted_code_lines, call_stack, camera_sites_on_map, active_call_arrow=None, recursion_depth=None,
-            highlighted_cell=None, step_tone=None, camera_count_limit_being_tried=None, ranked_candidate_cameras=None, first_blind_street=None, variable_values=None):
-        """Append one step. Blind count and cost are computed from `camera_sites_on_map`.
+    def add_step(label, why, func, lines, stack, cams, arrow=None, depth=None,
+            cell=None, tone=None, k=None, ranked=None, first_blind=None, vals=None):
+        """Append one step. Blind count and cost are computed from `cams`.
 
-        responsible_function_name/highlighted_code_lines/call_stack/active_call_arrow/recursion_depth freeze the call situation at this
-        event (which function box glows, which highlighted_code_lines highlight, which
-        arrow is active, recursion recursion_depth), so the GUI draws it all from
+        func/lines/stack/arrow/depth freeze the call situation at this
+        event (which function box glows, which lines highlight, which
+        arrow is active, recursion depth), so the GUI draws it all from
         the tape and Undo is just showing an earlier step.
         """
-        snapshot_camera_sites = list(camera_sites_on_map)
+        snap_list = list(cams)
         # Freeze the variables in scope at this line for the watch panel.
-        # camera_range / pillar_camera_sites always exist in trace_cover();
+        # cam_range / pillars always exist in trace();
         # the caller adds L/U/k/search locals only when already assigned.
-        watch_values = {"camera_range": camera_range, "pillar_camera_sites": tuple(sorted(pillars))}
-        if variable_values:
-            watch_values.update(variable_values)
-        streets_watched_by_snapshot = cover_of(snapshot_camera_sites, coverage_by_camera_site)
-        blind_street_count = len(set(street_squares) - streets_watched_by_snapshot)
-        total_snapshot_cost = sum(cost_by_camera_site[candidate_site] for candidate_site in snapshot_camera_sites)
-        if best_complete_layout_cost_found_so_far == math.inf:
-            best_complete_cost_to_record = None
+        out = {"cam_range": cam_range, "pillars": tuple(sorted(pillars))}
+        if vals:
+            out.update(vals)
+        seen = covered_by(snap_list, covers)
+        blind_n = len(set(streets) - seen)
+        snap_cost = sum(prices[site] for site in snap_list)
+        if best_done_cost == math.inf:
+            best_cost = None
         else:
-            best_complete_cost_to_record = best_complete_layout_cost_found_so_far
-        recorded_steps.append({
+            best_cost = best_done_cost
+        steps.append({
             "label": label,
             "why": why,
-            "responsible_function_name": responsible_function_name,
-            "highlighted_code_lines": highlighted_code_lines,
-            "call_stack": call_stack,
-            "active_call_arrow": active_call_arrow,
-            "recursion_depth": recursion_depth,
-            "camera_sites_on_map": snapshot_camera_sites,
-            "highlighted_cell": highlighted_cell,
-            "step_tone": step_tone,
-            "search_branches_entered": search_branches_entered,
-            "blind_street_count": blind_street_count,
-            "camera_count_limit_being_tried": camera_count_limit_being_tried,
-            "cost_of_cameras_on_map": total_snapshot_cost,
-            "complete_layouts_found_so_far": complete_layouts_found,
-            "best_complete_layout_cost_so_far": best_complete_cost_to_record,
-            "ranked_candidate_cameras": ranked_candidate_cameras,
-            "blind_street_being_covered": first_blind_street,
-            "variable_values": watch_values,
+            "func": func,
+            "lines": lines,
+            "stack": stack,
+            "arrow": arrow,
+            "depth": depth,
+            "cams": snap_list,
+            "cell": cell,
+            "tone": tone,
+            "branches": branches,
+            "blind_n": blind_n,
+            "k": k,
+            "cost": snap_cost,
+            "done": done_count,
+            "best_cost": best_cost,
+            "ranked": ranked,
+            "first_blind": first_blind,
+            "vals": out,
         })
 
     # Step 0: the empty map (pillars, if any, are already bolted in).
-    record_step(f"street map {len(grid)}x{len(grid[0])}: {len(street_squares)} streets, "
-        f"{len(building_squares)} walls, range R={camera_range}",
-        "Nothing mounted yet (pillars already bolted in). trace_cover starts, "
-        "search_branches_entered += 1. Green = watched, red = still blind; W1 = $1 wall unit, P3 = $3 pole.",
-        "trace_cover", [("trace_cover", 1), ("trace_cover", 8), ("trace_cover", 9)],
-        ["trace_cover"], sorted(pillars))
+    add_step(f"street map {len(grid)}x{len(grid[0])}: {len(streets)} streets, "
+        f"{len(walls)} walls, range R={cam_range}",
+        "Nothing mounted yet (pillars already bolted in). trace starts, "
+        "branches += 1. Green = watched, red = still blind; W1 = $1 wall unit, P3 = $3 pole.",
+        "trace", [("trace", 1), ("trace", 8), ("trace", 9)],
+        ["trace"], sorted(pillars))
 
-    # Same bounds as find_min_cover(): the answer is between lower and upper.
-    largest_street_count_one_camera_can_watch = max(len(watched) for watched in coverage_by_camera_site.values())
-    initial_blind_street_count = len(set(street_squares) - streets_already_covered_by_pillars)
-    lower_camera_count_bound = max(len(pillars),
-                len(pillars) + street_lower_bound(initial_blind_street_count, largest_street_count_one_camera_can_watch))
-    greedy_camera_layout = greedy_cover(street_squares, building_squares, coverage_by_camera_site, pillars)
-    greedy_camera_count_upper_bound = max(len(greedy_camera_layout), lower_camera_count_bound)
+    # Same bounds as best_cover(): the answer is between lower and upper.
+    most_one = max(len(watched) for watched in covers.values())
+    blind_start = len(set(streets) - pillar_cover)
+    L = max(len(pillars),
+                len(pillars) + min_cams(blind_start, most_one))
+    greedy_sites = greedy(streets, walls, covers, pillars)
+    U = max(len(greedy_sites), L)
 
-    tape_was_truncated = False
-    summary_info = {"minimum_camera_count": None, "cheapest_layout_camera_sites": None, "cheapest_layout_cost_dollars": None, "results_by_camera_count_limit": [],
-            "total_search_branches": 0, "greedy_camera_count_upper_bound": greedy_camera_count_upper_bound, "lower_camera_count_bound": lower_camera_count_bound,
-            "pillar_camera_sites": sorted(pillars), "camera_range": camera_range}
+    cut = False
+    summary = {"k": None, "best_sites": None, "best_cost": None, "per_k": [],
+            "tries": 0, "U": U, "L": L,
+            "pillars": sorted(pillars), "cam_range": cam_range}
 
-    # Try k = lower, lower+1, ... exactly like find_min_cover() does.
-    for total_camera_count_limit in range(lower_camera_count_bound, greedy_camera_count_upper_bound + 1):
-        if len(recorded_steps) >= maximum_recorded_steps:
-            tape_was_truncated = True
+    # Try k = lower, lower+1, ... exactly like best_cover() does.
+    for k in range(L, U + 1):
+        if len(steps) >= max_steps:
+            cut = True
             break
 
-        new_cameras_allowed_beyond_pillars = total_camera_count_limit - len(pillars)
-        record_step(f"trying k={total_camera_count_limit} ({new_cameras_allowed_beyond_pillars} new + {len(pillars)} pillars)",
-            f"Iterative deepening: prove k={total_camera_count_limit} impossible before trying larger. "
-            f"Lower bound L={lower_camera_count_bound}, greedy upper U={greedy_camera_count_upper_bound}.",
-            "trace_cover",
-            [("trace_cover", 10), ("trace_cover", 11), ("trace_cover", 12)],
-            ["trace_cover"], sorted(pillars),
-            active_call_arrow=("trace_cover", "search_layouts", "[], base"), camera_count_limit_being_tried=total_camera_count_limit,
-            variable_values={"lower_camera_count_bound": lower_camera_count_bound,
-                             "greedy_camera_count_upper_bound": greedy_camera_count_upper_bound,
-                             "total_camera_count_limit": total_camera_count_limit,
-                             "new_cameras_allowed_beyond_pillars": new_cameras_allowed_beyond_pillars})
+        extra = k - len(pillars)
+        add_step(f"trying k={k} ({extra} new + {len(pillars)} pillars)",
+            f"Iterative deepening: prove k={k} impossible before trying larger. "
+            f"Lower bound L={L}, greedy upper U={U}.",
+            "trace",
+            [("trace", 10), ("trace", 11), ("trace", 12)],
+            ["trace"], sorted(pillars),
+            arrow=("trace", "search", "[], base"), k=k,
+            vals={"L": L,
+                             "U": U,
+                             "k": k,
+                             "extra": extra})
 
-        # Per-k results (reset for each k). search_layouts() updates them via nonlocal.
-        cheapest_layout_for_this_count = None
-        cheapest_cost_for_this_count = math.inf
-        branches_for_this_count = 0
+        # Per-k results (reset for each k). search() updates them via nonlocal.
+        best_k_sites = None
+        best_k_cost = math.inf
+        tries_k = 0
 
-        def search_layouts(chosen_camera_sites, covered_streets_on_this_branch):
-            """Same search as in find_min_cover(), but recording steps.
+        def search(chosen, covered):
+            """Same search as in best_cover(), but recording steps.
 
             Returns True only as a "stop, the step cap was hit" signal.
             """
-            nonlocal search_branches_entered, complete_layouts_found
-            nonlocal best_complete_layout_found_so_far, best_complete_layout_cost_found_so_far
-            nonlocal cheapest_layout_for_this_count, cheapest_cost_for_this_count, branches_for_this_count
+            nonlocal branches, done_count
+            nonlocal best_done, best_done_cost
+            nonlocal best_k_sites, best_k_cost, tries_k
 
-            if len(recorded_steps) >= maximum_recorded_steps:
+            if len(steps) >= max_steps:
                 return True
-            search_branches_entered += 1
-            branches_for_this_count += 1
+            branches += 1
+            tries_k += 1
 
-            blind_streets_on_this_branch = set(street_squares) - covered_streets_on_this_branch
+            blind = set(streets) - covered
 
             # Variables already assigned in this frame at this point. Each
-            # record_step() below adds extras only from the line that assigns
-            # them (camera_slots_left, max_new..., cost_spent..., first_blind_
-            # street, candidate_site), so an unassigned variable stays absent
-            # from variable_values and the GUI watch shows "—" for it.
-            def frame_watch(**extra_values):
-                watch_values = {
-                    "lower_camera_count_bound": lower_camera_count_bound,
-                    "greedy_camera_count_upper_bound": greedy_camera_count_upper_bound,
-                    "total_camera_count_limit": total_camera_count_limit,
-                    "new_cameras_allowed_beyond_pillars": new_cameras_allowed_beyond_pillars,
-                    "chosen_camera_sites": tuple(chosen_camera_sites),
-                    "blind_streets_on_this_branch": tuple(sorted(blind_streets_on_this_branch)),
-                    "cheapest_cost_for_this_count": cheapest_cost_for_this_count,
-                    "branches_for_this_count": branches_for_this_count,
+            # add_step() below adds extras only from the line that assigns
+            # them (slots, max_new..., cost_spent..., first_blind_
+            # street, site), so an unassigned variable stays absent
+            # from vals and the GUI watch shows "—" for it.
+            def watch(**add):
+                out = {
+                    "L": L,
+                    "U": U,
+                    "k": k,
+                    "extra": extra,
+                    "chosen": tuple(chosen),
+                    "blind": tuple(sorted(blind)),
+                    "best_k_cost": best_k_cost,
+                    "tries_k": tries_k,
                 }
-                watch_values.update(extra_values)
-                return watch_values
+                out.update(add)
+                return out
 
             # Finished layout: every street is watched.
-            if not blind_streets_on_this_branch:
-                complete_layouts_found += 1
-                total_cost_of_this_layout = cost_of_fixed_pillars + sum(cost_by_camera_site[candidate_site] for candidate_site in chosen_camera_sites)
-                complete_camera_layout = sorted(set(chosen_camera_sites) | pillars)
-                if total_cost_of_this_layout < cheapest_cost_for_this_count:
+            if not blind:
+                done_count += 1
+                cost = pillar_cost + sum(prices[site] for site in chosen)
+                full_sites = sorted(set(chosen) | pillars)
+                if cost < best_k_cost:
                     # Cheapest finish for this k so far: compare with the
                     # best layout at the time and save it if it wins.
-                    cheapest_cost_for_this_count = total_cost_of_this_layout
-                    cheapest_layout_for_this_count = list(chosen_camera_sites)
-                    if total_cost_of_this_layout < best_complete_layout_cost_found_so_far:
-                        best_complete_layout_cost_found_so_far = total_cost_of_this_layout
-                        best_complete_layout_found_so_far = complete_camera_layout
-                    record_step(f"k={total_camera_count_limit}: layout covers all, cost ${total_cost_of_this_layout} (new best)",
+                    best_k_cost = cost
+                    best_k_sites = list(chosen)
+                    if cost < best_done_cost:
+                        best_done_cost = cost
+                        best_done = full_sites
+                    add_step(f"k={k}: layout covers all, cost ${cost} (new best)",
                         "'no blind streets left' is true: every street is watched. "
-                        f"Cost ${total_cost_of_this_layout} beats the previous best -- save it, go back, keep searching.",
-                        "search_layouts", [("search_layouts", 1)], ["trace_cover", "search_layouts"], complete_camera_layout,
-                        recursion_depth=len(chosen_camera_sites) + 1, step_tone="solution", camera_count_limit_being_tried=total_camera_count_limit,
-                        variable_values=frame_watch())
+                        f"Cost ${cost} beats the previous best -- save it, go back, keep searching.",
+                        "search", [("search", 1)], ["trace", "search"], full_sites,
+                        depth=len(chosen) + 1, tone="solution", k=k,
+                        vals=watch())
                 else:
                     # A valid layout, but tied or pricier than the best for
                     # this k. Record it (if wanted), but keep the best.
-                    if show_pruned_branches:
-                        if total_cost_of_this_layout == cheapest_cost_for_this_count:
+                    if show_prunes:
+                        if cost == best_k_cost:
                             verdict = "tied"
-                            verdict_text = "ties the best, not cheaper"
+                            note = "ties the best, not cheaper"
                         else:
                             verdict = "pricier"
-                            verdict_text = f"costlier than best ${cheapest_cost_for_this_count}"
-                        record_step(f"k={total_camera_count_limit}: layout covers all, cost ${total_cost_of_this_layout} ({verdict})",
+                            note = f"costlier than best ${best_k_cost}"
+                        add_step(f"k={k}: layout covers all, cost ${cost} ({verdict})",
                             "'no blind streets left' is true: valid layout, "
-                            f"cost ${total_cost_of_this_layout} — {verdict_text}. "
+                            f"cost ${cost} — {note}. "
                             "Compared against the best layout at the time; best stays "
-                            f"${cheapest_cost_for_this_count}. Not kept, unwind and keep searching.",
-                            "search_layouts", [("search_layouts", 1)], ["trace_cover", "search_layouts"], complete_camera_layout,
-                            recursion_depth=len(chosen_camera_sites) + 1, step_tone="valid", camera_count_limit_being_tried=total_camera_count_limit,
-                            variable_values=frame_watch())
-                return len(recorded_steps) >= maximum_recorded_steps
+                            f"${best_k_cost}. Not kept, unwind and keep searching.",
+                            "search", [("search", 1)], ["trace", "search"], full_sites,
+                            depth=len(chosen) + 1, tone="valid", k=k,
+                            vals=watch())
+                return len(steps) >= max_steps
 
-            camera_slots_left = new_cameras_allowed_beyond_pillars - len(chosen_camera_sites)
-            if camera_slots_left <= 0:
+            slots = extra - len(chosen)
+            if slots <= 0:
                 return False  # out of cameras, streets still blind
 
             # Prune 1 (coverage): cannot finish even with perfect cameras.
-            sites_not_used_on_this_branch = [candidate_site for candidate_site in street_squares
-                               if candidate_site not in chosen_camera_sites and candidate_site not in pillars]
-            max_new_streets_one_camera_could_add = 0
-            for candidate_site in sites_not_used_on_this_branch:
-                new_streets_this_candidate_would_add = len(coverage_by_camera_site[candidate_site] - covered_streets_on_this_branch)
-                if new_streets_this_candidate_would_add > max_new_streets_one_camera_could_add:
-                    max_new_streets_one_camera_could_add = new_streets_this_candidate_would_add
-            if max_new_streets_one_camera_could_add <= 0 or len(blind_streets_on_this_branch) > camera_slots_left * max_new_streets_one_camera_could_add:
-                if show_pruned_branches:
-                    record_step(f"k={total_camera_count_limit}: prune -- {len(blind_streets_on_this_branch)} blind > {camera_slots_left} slots x max-new {max_new_streets_one_camera_could_add}",
+            unused = [site for site in streets
+                               if site not in chosen and site not in pillars]
+            best_new = 0
+            for site in unused:
+                new_n = len(covers[site] - covered)
+                if new_n > best_new:
+                    best_new = new_n
+            if best_new <= 0 or len(blind) > slots * best_new:
+                if show_prunes:
+                    add_step(f"k={k}: prune -- {len(blind)} blind > {slots} slots x max-new {best_new}",
                         "'cameras used == k' logic: even if every remaining camera adds "
                         "max-new streets, the blind streets cannot all be watched. Give up this branch.",
-                        "search_layouts", [("search_layouts", 2), ("search_layouts", 3), ("search_layouts", 4)], ["trace_cover", "search_layouts"],
-                        sorted(set(chosen_camera_sites) | pillars),
-                        recursion_depth=len(chosen_camera_sites) + 1, step_tone="blocked", camera_count_limit_being_tried=total_camera_count_limit,
-                        variable_values=frame_watch(camera_slots_left=camera_slots_left,
-                            max_new_streets_one_camera_could_add=max_new_streets_one_camera_could_add))
+                        "search", [("search", 2), ("search", 3), ("search", 4)], ["trace", "search"],
+                        sorted(set(chosen) | pillars),
+                        depth=len(chosen) + 1, tone="blocked", k=k,
+                        vals=watch(slots=slots,
+                            best_new=best_new))
                 return False
 
             # Prune 2 (cost): cheapest possible finish cannot beat the best.
-            cost_spent_so_far_on_this_branch = cost_of_fixed_pillars + sum(cost_by_camera_site[candidate_site] for candidate_site in chosen_camera_sites)
-            if cost_spent_so_far_on_this_branch + camera_slots_left * WALL_CAMERA_COST > cheapest_cost_for_this_count:
-                if show_pruned_branches:
-                    record_step(f"k={total_camera_count_limit}: prune -- too expensive (${cost_spent_so_far_on_this_branch} + slots x $1 >= best ${cheapest_cost_for_this_count})",
+            spent = pillar_cost + sum(prices[site] for site in chosen)
+            if spent + slots * WALL_COST > best_k_cost:
+                if show_prunes:
+                    add_step(f"k={k}: prune -- too expensive (${spent} + slots x $1 >= best ${best_k_cost})",
                         "Cost bound: cheapest possible finish cannot beat the best layout "
                         "at this k. Skip this bay.",
-                        "search_layouts", [("search_layouts", 5), ("search_layouts", 6), ("search_layouts", 7)], ["trace_cover", "search_layouts"],
-                        sorted(set(chosen_camera_sites) | pillars),
-                        recursion_depth=len(chosen_camera_sites) + 1, step_tone="blocked", camera_count_limit_being_tried=total_camera_count_limit,
-                        variable_values=frame_watch(camera_slots_left=camera_slots_left,
-                            max_new_streets_one_camera_could_add=max_new_streets_one_camera_could_add,
-                            cost_spent_so_far_on_this_branch=cost_spent_so_far_on_this_branch))
+                        "search", [("search", 5), ("search", 6), ("search", 7)], ["trace", "search"],
+                        sorted(set(chosen) | pillars),
+                        depth=len(chosen) + 1, tone="blocked", k=k,
+                        vals=watch(slots=slots,
+                            best_new=best_new,
+                            spent=spent))
                 return False
 
             # Uncover-first: only cameras that can see the first blind
             # square are candidates, tried best-first.
-            first_blind_street = sorted(blind_streets_on_this_branch)[0]
-            candidate_cameras_that_can_watch_it = [candidate_site for candidate_site in sites_not_used_on_this_branch
-                       if first_blind_street in coverage_by_camera_site[candidate_site]]
+            first_blind = sorted(blind)[0]
+            options = [site for site in unused
+                       if first_blind in covers[site]]
 
-            def viewer_sort_key(candidate_site):
-                new_streets = len(coverage_by_camera_site[candidate_site] - covered_streets_on_this_branch)
-                return (-new_streets, cost_by_camera_site[candidate_site], candidate_site[0], candidate_site[1])
+            def rank(site):
+                new_streets = len(covers[site] - covered)
+                return (-new_streets, prices[site], site[0], site[1])
 
-            candidate_cameras_that_can_watch_it.sort(key=viewer_sort_key)
+            options.sort(key=rank)
 
             # Optional "scan" step: show the coverage race (+N badges)
             # before any camera is mounted, so the audience can see the
             # candidates ranked. The loop below still tries them all.
-            if show_coverage_race and candidate_cameras_that_can_watch_it:
-                ranked_candidate_cameras = []
-                for candidate_site in candidate_cameras_that_can_watch_it:
-                    new_streets_this_candidate_would_add = len(coverage_by_camera_site[candidate_site] - covered_streets_on_this_branch)
-                    ranked_candidate_cameras.append((candidate_site, new_streets_this_candidate_would_add, cost_by_camera_site[candidate_site]))
-                best_candidate_site, best_candidate_new_street_count, best_candidate_cost_dollars = ranked_candidate_cameras[0]
-                top_four_candidates_text = ", ".join(
-                    f"row {candidate_site[0] + 1} col {candidate_site[1] + 1} +{new_streets_this_candidate_would_add} (${candidate_cost_dollars})"
-                    for candidate_site, new_streets_this_candidate_would_add, candidate_cost_dollars in ranked_candidate_cameras[:4])
-                if len(ranked_candidate_cameras) > 4:
-                    remaining_candidates_text = f" + {len(ranked_candidate_cameras) - 4} more"
+            if show_race and options:
+                ranked = []
+                for site in options:
+                    new_n = len(covers[site] - covered)
+                    ranked.append((site, new_n, prices[site]))
+                top_site, top_new, top_cost = ranked[0]
+                top_txt = ", ".join(
+                    f"row {site[0] + 1} col {site[1] + 1} +{new_n} (${site_price})"
+                    for site, new_n, site_price in ranked[:4])
+                if len(ranked) > 4:
+                    more_txt = f" + {len(ranked) - 4} more"
                 else:
-                    remaining_candidates_text = ""
-                record_step(f"scan {len(ranked_candidate_cameras)} viewers of blind row {first_blind_street[0] + 1} col {first_blind_street[1] + 1}: "
-                    f"best row {best_candidate_site[0] + 1} col {best_candidate_site[1] + 1} (+{best_candidate_new_street_count} new, ${best_candidate_cost_dollars})",
-                    f"First blind street is row {first_blind_street[0] + 1} col {first_blind_street[1] + 1}. "
-                    f"Coverage race (new streets each viewer would add): {top_four_candidates_text}{remaining_candidates_text}. "
-                    f"Best-first mounts row {best_candidate_site[0] + 1} col {best_candidate_site[1] + 1} first, but the loop "
+                    more_txt = ""
+                add_step(f"scan {len(ranked)} viewers of blind row {first_blind[0] + 1} col {first_blind[1] + 1}: "
+                    f"best row {top_site[0] + 1} col {top_site[1] + 1} (+{top_new} new, ${top_cost})",
+                    f"First blind street is row {first_blind[0] + 1} col {first_blind[1] + 1}. "
+                    f"Coverage race (new streets each viewer would add): {top_txt}{more_txt}. "
+                    f"Best-first mounts row {top_site[0] + 1} col {top_site[1] + 1} first, but the loop "
                     f"still tries every viewer below.",
-                    "viewer_sort_key",
-                    [("search_layouts", 8), ("search_layouts", 9),
-                     ("search_layouts", 13),
-                     ("viewer_sort_key", 2), ("viewer_sort_key", 3),
-                     ("viewer_sort_key", 4), ("viewer_sort_key", 5), ("viewer_sort_key", 6), ("viewer_sort_key", 7)],
-                    ["trace_cover", "search_layouts", "viewer_sort_key"],
-                    sorted(set(chosen_camera_sites) | pillars),
-                    active_call_arrow=("search_layouts", "viewer_sort_key", "site"),
-                    recursion_depth=len(chosen_camera_sites) + 1, highlighted_cell=None, step_tone=None,
-                    camera_count_limit_being_tried=total_camera_count_limit, ranked_candidate_cameras=ranked_candidate_cameras, first_blind_street=first_blind_street,
-                    variable_values=frame_watch(camera_slots_left=camera_slots_left,
-                        max_new_streets_one_camera_could_add=max_new_streets_one_camera_could_add,
-                        cost_spent_so_far_on_this_branch=cost_spent_so_far_on_this_branch,
-                        first_blind_street=first_blind_street))
-                if len(recorded_steps) >= maximum_recorded_steps:
+                    "rank",
+                    [("search", 8), ("search", 9),
+                     ("search", 13),
+                     ("rank", 2), ("rank", 3),
+                     ("rank", 4), ("rank", 5), ("rank", 6), ("rank", 7)],
+                    ["trace", "search", "rank"],
+                    sorted(set(chosen) | pillars),
+                    arrow=("search", "rank", "site"),
+                    depth=len(chosen) + 1, cell=None, tone=None,
+                    k=k, ranked=ranked, first_blind=first_blind,
+                    vals=watch(slots=slots,
+                        best_new=best_new,
+                        spent=spent,
+                        first_blind=first_blind))
+                if len(steps) >= max_steps:
                     return True
 
             # Mount each candidate in turn: mount, search deeper, unmount.
-            for candidate_site in candidate_cameras_that_can_watch_it:
-                chosen_camera_sites.append(candidate_site)
-                complete_camera_layout = sorted(set(chosen_camera_sites) | pillars)
-                if cost_by_camera_site[candidate_site] == WALL_CAMERA_COST:
-                    camera_type_text = "wall $1"
-                    mount_cost_lines_to_highlight = [("mount_cost", 8), ("mount_cost", 9)]
+            for site in options:
+                chosen.append(site)
+                full_sites = sorted(set(chosen) | pillars)
+                if prices[site] == WALL_COST:
+                    cam_type = "wall $1"
+                    price_lines = [("price", 8), ("price", 9)]
                 else:
-                    camera_type_text = "pole $3"
-                    mount_cost_lines_to_highlight = [("mount_cost", 10)]
-                record_step(f"mount {camera_type_text} at row {candidate_site[0] + 1} col {candidate_site[1] + 1}",
-                    f"First blind street is row {first_blind_street[0] + 1} col {first_blind_street[1] + 1}. "
-                    f"Site row {candidate_site[0] + 1} col {candidate_site[1] + 1} sees it ({camera_type_text}); mark its disc "
+                    cam_type = "pole $3"
+                    price_lines = [("price", 10)]
+                add_step(f"mount {cam_type} at row {site[0] + 1} col {site[1] + 1}",
+                    f"First blind street is row {first_blind[0] + 1} col {first_blind[1] + 1}. "
+                    f"Site row {site[0] + 1} col {site[1] + 1} sees it ({cam_type}); mark its disc "
                     f"until walls/range, then cover with one fewer slot left.",
-                    "search_layouts",
-                    [("search_layouts", 14), ("search_layouts", 15), *mount_cost_lines_to_highlight],
-                    ["trace_cover", "search_layouts"], complete_camera_layout,
-                    active_call_arrow=("search_layouts", "search_layouts", "chosen+site"),
-                    recursion_depth=len(chosen_camera_sites), highlighted_cell=candidate_site, step_tone="valid", camera_count_limit_being_tried=total_camera_count_limit,
-                    variable_values=frame_watch(camera_slots_left=camera_slots_left,
-                        max_new_streets_one_camera_could_add=max_new_streets_one_camera_could_add,
-                        cost_spent_so_far_on_this_branch=cost_spent_so_far_on_this_branch,
-                        first_blind_street=first_blind_street, candidate_site=candidate_site,
-                        candidate_new_streets_added=len(coverage_by_camera_site[candidate_site] - covered_streets_on_this_branch),
-                        candidate_cost_dollars=cost_by_camera_site[candidate_site]))
+                    "search",
+                    [("search", 14), ("search", 15), *price_lines],
+                    ["trace", "search"], full_sites,
+                    arrow=("search", "search", "chosen+site"),
+                    depth=len(chosen), cell=site, tone="valid", k=k,
+                    vals=watch(slots=slots,
+                        best_new=best_new,
+                        spent=spent,
+                        first_blind=first_blind, site=site,
+                        adds=len(covers[site] - covered),
+                        site_price=prices[site]))
 
-                tape_limit_reached = search_layouts(chosen_camera_sites, covered_streets_on_this_branch | coverage_by_camera_site[candidate_site])
+                full = search(chosen, covered | covers[site])
 
-                chosen_camera_sites.pop()
-                if len(recorded_steps) >= maximum_recorded_steps:
+                chosen.pop()
+                if len(steps) >= max_steps:
                     return True
 
                 # Unmount step is always recorded, so Undo in the GUI has
                 # something to show even when pruned branches are hidden.
-                record_step(f"unmount row {candidate_site[0] + 1} col {candidate_site[1] + 1}; try next",
+                add_step(f"unmount row {site[0] + 1} col {site[1] + 1}; try next",
                     "Nothing below worked (or all of it explored), so unmount and "
                     "unmark the disc; the loop tries the next viewer.",
-                    "search_layouts", [("search_layouts", 19)], ["trace_cover", "search_layouts"],
-                    sorted(set(chosen_camera_sites) | pillars),
-                    recursion_depth=len(chosen_camera_sites) + 1, highlighted_cell=candidate_site, step_tone="undo", camera_count_limit_being_tried=total_camera_count_limit,
-                    variable_values=frame_watch(camera_slots_left=camera_slots_left,
-                        max_new_streets_one_camera_could_add=max_new_streets_one_camera_could_add,
-                        cost_spent_so_far_on_this_branch=cost_spent_so_far_on_this_branch,
-                        first_blind_street=first_blind_street, candidate_site=candidate_site,
-                        candidate_new_streets_added=len(coverage_by_camera_site[candidate_site] - covered_streets_on_this_branch),
-                        candidate_cost_dollars=cost_by_camera_site[candidate_site]))
+                    "search", [("search", 19)], ["trace", "search"],
+                    sorted(set(chosen) | pillars),
+                    depth=len(chosen) + 1, cell=site, tone="undo", k=k,
+                    vals=watch(slots=slots,
+                        best_new=best_new,
+                        spent=spent,
+                        first_blind=first_blind, site=site,
+                        adds=len(covers[site] - covered),
+                        site_price=prices[site]))
 
-                if tape_limit_reached:
+                if full:
                     return True
             return False
 
-        search_layouts([], set(streets_already_covered_by_pillars))
-        summary_info["total_search_branches"] += branches_for_this_count
-        found_layout_with_this_count = cheapest_layout_for_this_count is not None
-        summary_info["results_by_camera_count_limit"].append((total_camera_count_limit, branches_for_this_count, found_layout_with_this_count))
+        search([], set(pillar_cover))
+        summary["tries"] += tries_k
+        found = best_k_sites is not None
+        summary["per_k"].append((k, tries_k, found))
 
-        if found_layout_with_this_count:
+        if found:
             # Smallest feasible k found: its count is optimal, and
-            # cheapest_cost_for_this_count is the cheapest price at that count.
-            summary_info.update({"minimum_camera_count": total_camera_count_limit,
-                         "cheapest_layout_camera_sites": sorted(set(cheapest_layout_for_this_count) | pillars),
-                         "cheapest_layout_cost_dollars": cheapest_cost_for_this_count})
-            record_step(f"k={total_camera_count_limit} feasible: cheapest within k costs ${cheapest_cost_for_this_count}",
-                f"All smaller k exhausted, so k={total_camera_count_limit} is the minimum count; cheapest "
-                f"mix at this k costs ${cheapest_cost_for_this_count}. Larger k cannot win on count.",
-                "trace_cover", [("trace_cover", 10), ("trace_cover", 11), ("trace_cover", 12)], ["trace_cover"],
-                sorted(set(cheapest_layout_for_this_count) | pillars), step_tone="solution", camera_count_limit_being_tried=total_camera_count_limit,
-                variable_values={"lower_camera_count_bound": lower_camera_count_bound,
-                                 "greedy_camera_count_upper_bound": greedy_camera_count_upper_bound,
-                                 "total_camera_count_limit": total_camera_count_limit,
-                                 "new_cameras_allowed_beyond_pillars": new_cameras_allowed_beyond_pillars,
-                                 "cheapest_cost_for_this_count": cheapest_cost_for_this_count,
-                                 "branches_for_this_count": branches_for_this_count})
+            # best_k_cost is the cheapest price at that count.
+            summary.update({"k": k,
+                         "best_sites": sorted(set(best_k_sites) | pillars),
+                         "best_cost": best_k_cost})
+            add_step(f"k={k} feasible: cheapest within k costs ${best_k_cost}",
+                f"All smaller k exhausted, so k={k} is the minimum count; cheapest "
+                f"mix at this k costs ${best_k_cost}. Larger k cannot win on count.",
+                "trace", [("trace", 10), ("trace", 11), ("trace", 12)], ["trace"],
+                sorted(set(best_k_sites) | pillars), tone="solution", k=k,
+                vals={"L": L,
+                                 "U": U,
+                                 "k": k,
+                                 "extra": extra,
+                                 "best_k_cost": best_k_cost,
+                                 "tries_k": tries_k})
             break
         else:
-            record_step(f"k={total_camera_count_limit} impossible ({branches_for_this_count} branches)",
-                f"Every branch hit 'cameras used == k with blind left'. k={total_camera_count_limit} "
+            add_step(f"k={k} impossible ({tries_k} branches)",
+                f"Every branch hit 'cameras used == k with blind left'. k={k} "
                 f"proven impossible -- try k+1.",
-                "trace_cover", [("trace_cover", 10), ("trace_cover", 11), ("trace_cover", 12)], ["trace_cover"],
-                sorted(pillars), step_tone="blocked", camera_count_limit_being_tried=total_camera_count_limit,
-                variable_values={"lower_camera_count_bound": lower_camera_count_bound,
-                                 "greedy_camera_count_upper_bound": greedy_camera_count_upper_bound,
-                                 "total_camera_count_limit": total_camera_count_limit,
-                                 "new_cameras_allowed_beyond_pillars": new_cameras_allowed_beyond_pillars,
-                                 "cheapest_cost_for_this_count": cheapest_cost_for_this_count,
-                                 "branches_for_this_count": branches_for_this_count})
+                "trace", [("trace", 10), ("trace", 11), ("trace", 12)], ["trace"],
+                sorted(pillars), tone="blocked", k=k,
+                vals={"L": L,
+                                 "U": U,
+                                 "k": k,
+                                 "extra": extra,
+                                 "best_k_cost": best_k_cost,
+                                 "tries_k": tries_k})
 
     # Final step: the winning layout.
-    if summary_info["minimum_camera_count"] is not None:
-        record_step(f"all streets watched with {summary_info['minimum_camera_count']}: save best (cost ${summary_info['cheapest_layout_cost_dollars']})",
+    if summary["k"] is not None:
+        add_step(f"all streets watched with {summary['k']}: save best (cost ${summary['best_cost']})",
             "Optimal count proven (all smaller k exhausted) and cheapest mix saved. "
             "Install this layout.",
-            "trace_cover", [("trace_cover", 10), ("trace_cover", 11), ("trace_cover", 12)], ["trace_cover"],
-            summary_info["cheapest_layout_camera_sites"], step_tone="solution", camera_count_limit_being_tried=summary_info["minimum_camera_count"],
-            variable_values={"lower_camera_count_bound": lower_camera_count_bound,
-                             "greedy_camera_count_upper_bound": greedy_camera_count_upper_bound,
-                             "total_camera_count_limit": summary_info["minimum_camera_count"],
-                             "new_cameras_allowed_beyond_pillars": summary_info["minimum_camera_count"] - len(pillars)})
+            "trace", [("trace", 10), ("trace", 11), ("trace", 12)], ["trace"],
+            summary["best_sites"], tone="solution", k=summary["k"],
+            vals={"L": L,
+                             "U": U,
+                             "k": summary["k"],
+                             "extra": summary["k"] - len(pillars)})
 
-    if len(recorded_steps) >= maximum_recorded_steps:
-        tape_was_truncated = True
-    return recorded_steps, tape_was_truncated, summary_info
+    if len(steps) >= max_steps:
+        cut = True
+    return steps, cut, summary
 
 
 # ----------------------------------------------------------------------------
 # Reading pillar input, and drawing the map as plain text for the terminal.
 # ----------------------------------------------------------------------------
-def parse_pillars(text, grid=DEMO_MAP):
-    """Parse GUI text like '3:3, 1:2' (1-based) into {(2, 2), (0, 1)}. Rejects buildings."""
+def read_pillars(text, grid=MAP):
+    """Parse GUI text like '3:3, 1:3' (1-based) into {(2, 2), (0, 2)}. Rejects buildings."""
     text = (text or "").strip()
     if not text:
         return set()
 
-    building_squares = street_buildings(grid)
-    map_row_count = len(grid)
-    map_column_count = len(grid[0])
+    walls = get_walls(grid)
+    nrows = len(grid)
+    ncols = len(grid[0])
 
-    pillar_sites = set()
-    for entry_text in text.split(","):
-        entry_text = entry_text.strip()
-        if not entry_text:
+    sites = set()
+    for entry in text.split(","):
+        entry = entry.strip()
+        if not entry:
             continue
-        if ":" not in entry_text:
-            raise ValueError(f"bad pillar entry '{entry_text}', use row:col in 1..{map_row_count}")
+        if ":" not in entry:
+            raise ValueError(f"bad pillar entry '{entry}', use row:col in 1..{nrows}")
 
-        typed_row_number_text, typed_column_number_text = entry_text.split(":", 1)
+        r_txt, c_txt = entry.split(":", 1)
         # People type 1..N; the code uses 0..N-1, so subtract 1.
-        row_index = int(typed_row_number_text.strip()) - 1
-        column_index = int(typed_column_number_text.strip()) - 1
+        row = int(r_txt.strip()) - 1
+        col = int(c_txt.strip()) - 1
 
-        if not (0 <= row_index < map_row_count and 0 <= column_index < map_column_count):
-            raise ValueError(f"pillar ({row_index + 1}:{column_index + 1}) outside 1..{map_row_count}")
-        if (row_index, column_index) in building_squares:
-            raise ValueError(f"pillar ({row_index + 1}:{column_index + 1}) sits inside a building")
-        pillar_sites.add((row_index, column_index))
-    return pillar_sites
-
-
-# Old drafts used this longer name. Keep it as an alias so old imports work.
-parse_street_pillars = parse_pillars
+        if not (0 <= row < nrows and 0 <= col < ncols):
+            raise ValueError(f"pillar ({row + 1}:{col + 1}) outside 1..{nrows}")
+        if (row, col) in walls:
+            raise ValueError(f"pillar ({row + 1}:{col + 1}) sits inside a building")
+        sites.add((row, col))
+    return sites
 
 
-def render_street_map(street_map_rows=DEMO_MAP, camera_sites=(), fixed_pillar_sites=frozenset(), camera_range=2):
+def draw_map(rows=MAP, sites=(), pillars=frozenset(), cam_range=2):
     """Terminal floor plan as text: '###' building, ' W1'/' P3'/'FIX' camera,
     ' * ' watched street, ' . ' blind street."""
-    fixed_pillar_sites = set(fixed_pillar_sites)
-    camera_site_list = list(camera_sites)
-    camera_site_set = set(camera_site_list)
-    building_squares = street_buildings(street_map_rows)
-    street_squares = street_cells(street_map_rows)
+    pillars = set(pillars)
+    site_list = list(sites)
+    site_set = set(site_list)
+    walls = get_walls(rows)
+    streets = get_streets(rows)
 
-    coverage_by_camera_site = coverage_from_cache(set(street_squares), building_squares, camera_range)
-    streets_watched_by_cameras = cover_of(camera_site_list, coverage_by_camera_site)
+    covers = make_covers(set(streets), walls, cam_range)
+    watched = covered_by(site_list, covers)
 
-    map_text_lines = []
-    for row_index, row_text in enumerate(street_map_rows):
-        text_for_squares_in_one_row = []
-        for column_index, _character in enumerate(row_text):
-            current_square = (row_index, column_index)
-            if current_square in building_squares:
-                text_for_squares_in_one_row.append("###")
-            elif current_square in camera_site_set:
-                if current_square in fixed_pillar_sites:
-                    text_for_squares_in_one_row.append("FIX")
-                elif mount_cost(current_square, building_squares) == WALL_CAMERA_COST:
-                    text_for_squares_in_one_row.append(" W1")
+    lines = []
+    for row, line in enumerate(rows):
+        cells = []
+        for col, _character in enumerate(line):
+            cell = (row, col)
+            if cell in walls:
+                cells.append("###")
+            elif cell in site_set:
+                if cell in pillars:
+                    cells.append("FIX")
+                elif price(cell, walls) == WALL_COST:
+                    cells.append(" W1")
                 else:
-                    text_for_squares_in_one_row.append(" P3")
-            elif current_square in streets_watched_by_cameras:
-                text_for_squares_in_one_row.append(" * ")
+                    cells.append(" P3")
+            elif cell in watched:
+                cells.append(" * ")
             else:
-                text_for_squares_in_one_row.append(" . ")
-        map_text_lines.append(" | ".join(text_for_squares_in_one_row))
-    return "\n".join(map_text_lines)
+                cells.append(" . ")
+        lines.append(" | ".join(cells))
+    return "\n".join(lines)
